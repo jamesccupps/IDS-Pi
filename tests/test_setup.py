@@ -136,6 +136,8 @@ class MachineChecks(unittest.TestCase):
         self.assertIsNone(ids_setup.pick_capture(f))
         self.assertEqual(self.levels(f)["Capture port"], "fail")
         self.assertEqual(self.levels(self.facts(memory=4 * 2**30))["Memory"], "warn")
+        self.assertEqual(self.levels(self.facts(disk_free=18e9))["Disk"], "warn")
+        self.assertEqual(self.levels(self.facts(disk_free=10e9))["Disk"], "fail")
 
     def test_budget_fits_the_disk(self):
         ring, floor, ev, starts = ids_setup.recommend_budget(256e9, 220e9)  # a 256 GB NVMe
@@ -146,6 +148,8 @@ class MachineChecks(unittest.TestCase):
         ring, floor, ev, starts = ids_setup.recommend_budget(32e9, 22e9)  # an SD card
         self.assertGreaterEqual(ring, 5)
         self.assertLess(ring + ev + starts, 22)
+        ring, floor, ev, starts = ids_setup.recommend_budget(29e9, 18e9)  # a used 32 GB card
+        self.assertLessEqual(ring + floor + ev + starts + 4, 18)
 
 
 class SiteEnv(unittest.TestCase):

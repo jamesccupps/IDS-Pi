@@ -124,9 +124,10 @@ def check_machine(f):
                 f"{f['os'] or 'unknown'}: needs Raspberry Pi OS (64-bit) based on Debian 12 or 13"))
     free = f["disk_free"] / 1e9
     nvme = "nvme" in f["root_device"]
-    out.append(("ok" if free >= 100 else "warn" if free >= 20 else "fail", "Disk",
+    out.append(("ok" if free >= 100 else "warn" if free >= 12 else "fail", "Disk",
                 f"{free:.0f} GB free{' on NVMe' if nvme else ''}" + ("" if free >= 100 else
-                ": the full packet capture will only hold hours" if free >= 20 else ": at least 20 GB free needed")))
+                ": the full packet capture will only hold hours" if free >= 12 else
+                ": at least 12 GB free needed (the install takes about 4 GB)")))
     out.append(("ok" if f["internet"] else "fail", "Internet",
                 "reachable" if f["internet"] else "can't reach the internet: the install downloads packages and rules"))
     if not f["mgmt"]:
@@ -143,11 +144,12 @@ def check_machine(f):
 def recommend_budget(disk_total, disk_free):
     """(PCAP_MAX_GB, PCAP_MIN_FREE_GB, EVIDENCE_MAX_GB, STARTS_MAX_GB) that fit this disk: the full capture gets most
     of what's free after the connection-start store (80 GB when there's room), the evidence and a floor."""
-    total, free = disk_total / 1e9, disk_free / 1e9
-    floor = max(5, round(total * 0.12))
-    starts = 80 if free > 250 else max(4, round(free * 0.25))
-    evidence = 20 if free > 150 else max(2, round(free * 0.08))
-    ring = max(5, int(free - floor - starts - evidence - 5))
+    total = disk_total / 1e9
+    free = disk_free / 1e9 - 4  # what the install itself takes: packages, rules, logs
+    floor = max(4, round(total * 0.12))
+    starts = 80 if free > 250 else max(2, round(free * 0.25))
+    evidence = 20 if free > 150 else max(1, round(free * 0.08))
+    ring = max(3, int(free - floor - starts - evidence - 3))
     return ring, floor, evidence, starts
 
 
