@@ -892,11 +892,14 @@ async function pageDevice(mac) {
       `<h2 style="margin-top:18px">Web user agents (unencrypted HTTP)</h2>` + table([{ h: "User agent", cls: "mono", f: r => esc(r.ua) }, { h: "Times", num: 1, f: r => fmtN(r.n) }], d.user_agents),
     "Findings": () => table([{ h: "", f: f => sevChip(f.severity) }, { h: "What", f: f => `<b>${esc(f.kind.replace(/_/g, " "))}</b> ${esc(f.detail)}` }, { h: "When", cls: "dim nowrap", f: f => ago(f.last) }], d.findings, { empty: "No findings for this device" }),
   };
+  const tabMap = new Map(Object.entries(tabs));  // a Map: a name from the URL can only pick one of the tabs above
   const show = k => {
-    if (!Object.prototype.hasOwnProperty.call(tabs, k)) k = "Destinations";  // only the tabs above, whatever the URL says
-    $("#tabs").innerHTML = Object.keys(tabs).map(t => `<button class="${t === k ? "on" : ""}">${t}</button>`).join("");
+    if (!tabMap.has(k)) k = "Destinations";
+    const render = tabMap.get(k);
+    if (typeof render !== "function") return;
+    $("#tabs").innerHTML = [...tabMap.keys()].map(t => `<button class="${t === k ? "on" : ""}">${t}</button>`).join("");
     $$("#tabs button").forEach(b => b.onclick = () => show(b.textContent));
-    $("#tab").innerHTML = tabs[k]();
+    $("#tab").innerHTML = render();
     if (k === "Behaviour") behaviourTab(mac, $("#beh")).catch(e => { $("#beh").innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
   };
   show(hashParams().get("tab") || "Destinations");
