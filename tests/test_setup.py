@@ -180,6 +180,11 @@ class Command(unittest.TestCase):
         cls.cli = importlib.util.module_from_spec(spec)
         loader.exec_module(cls.cli)
 
+    def test_store_lengths_in_words(self):
+        self.assertEqual(self.cli.span(3, 40), "about 2 hours")
+        self.assertEqual(self.cli.span(108, 40), "about 3 days")
+        self.assertEqual(self.cli.span(54, 4.5), "about 12 days")
+
     def test_newer(self):
         n = self.cli.newer
         self.assertTrue(n("v1.0.0", "0.9.0"))

@@ -176,6 +176,12 @@ def name_networks(nets, mgmt_ip, existing):
     return out
 
 
+def span(gb, per_day):
+    """How long a store of `gb` lasts at `per_day` GB a day, in words."""
+    days = gb / per_day
+    return f"about {max(1, round(days * 24))} hours" if days < 2 else f"about {round(days)} days"
+
+
 def cmd_setup(a):
     global AUTO
     AUTO = a.yes
@@ -255,9 +261,9 @@ def cmd_setup(a):
 
     head("4. Storage")
     ring, floor, ev, starts = ids_setup.recommend_budget(f["disk_total"], f["disk_free"])
-    print(f"  {f['disk_free'] / 1e9:.0f} GB free. Suggested: every packet up to {ring} GB (about {max(1, ring // 40)} "
-          f"day(s) on a busy home network), the start of every connection up to {starts} GB (a few weeks), "
-          f"detections' packets up to {ev} GB, and always {floor} GB left free.")
+    print(f"  {f['disk_free'] / 1e9:.0f} GB free. Suggested: every packet up to {ring} GB ({span(ring, 40)} on a busy "
+          f"home network), the start of every connection up to {starts} GB ({span(starts, 4.5)}), detections' packets "
+          f"up to {ev} GB, and always {floor} GB left free.")
     if not yes("Use that?", True):
         ring = int(ask("Every packet: at most (GB)", str(ring)))
         starts = int(ask("Connection starts: at most (GB)", str(starts)))
