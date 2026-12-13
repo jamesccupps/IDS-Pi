@@ -4,6 +4,9 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Fixed
+- The one-line installer left its download (about 1 MB) in `/opt/ids-pi/download.*` each time it ran.
+
 ## [0.9.0] — 2026-12-13, first public release
 
 The first public version.

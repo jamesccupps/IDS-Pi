@@ -28,6 +28,7 @@ tar -xzf "$tmp/ids-pi.tar.gz" -C "$tmp/src" --strip-components=1
 rm -rf "$DEST/src.old"
 [ -d "$DEST/src" ] && mv "$DEST/src" "$DEST/src.old"
 mv "$tmp/src" "$DEST/src"
+rm -rf "$tmp"; trap - EXIT  # exec below replaces this shell, so the EXIT trap would never run
 echo "Files in $DEST/src. Starting the setup ..."
 echo
 # The setup asks questions: give it the terminal even when this script came through a pipe.
