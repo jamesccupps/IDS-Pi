@@ -893,6 +893,7 @@ async function pageDevice(mac) {
     "Findings": () => table([{ h: "", f: f => sevChip(f.severity) }, { h: "What", f: f => `<b>${esc(f.kind.replace(/_/g, " "))}</b> ${esc(f.detail)}` }, { h: "When", cls: "dim nowrap", f: f => ago(f.last) }], d.findings, { empty: "No findings for this device" }),
   };
   const show = k => {
+    if (!Object.prototype.hasOwnProperty.call(tabs, k)) k = "Destinations";  // only the tabs above, whatever the URL says
     $("#tabs").innerHTML = Object.keys(tabs).map(t => `<button class="${t === k ? "on" : ""}">${t}</button>`).join("");
     $$("#tabs button").forEach(b => b.onclick = () => show(b.textContent));
     $("#tab").innerHTML = tabs[k]();
@@ -903,7 +904,8 @@ async function pageDevice(mac) {
 
 async function pageSearch() {
   const p = hashParams();
-  const kind = p.get("t") || "conns", q = p.get("q") || "", mac = p.get("mac") || "", hours = +(p.get("hours") || pref("hours", 24));
+  const kind = p.get("t") === "dns" ? "dns" : "conns";  // goes into links on this page: only the two known values
+  const q = p.get("q") || "", mac = p.get("mac") || "", hours = +(p.get("hours") || pref("hours", 24)) || 24;
   const ext = p.get("ext") === "1";
   main().innerHTML = `<div class="head"><h1>Search</h1><span class="sub">Connections and DNS lookups from Zeek (last 14 days)</span>
     <div class="tools">${seg("kind", [["conns", "Connections"], ["dns", "DNS lookups"]], kind, v => go("search", { t: v, q, mac, hours }))}</div></div>
