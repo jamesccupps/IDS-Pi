@@ -32,5 +32,6 @@ rm -rf "$tmp"; trap - EXIT  # exec below replaces this shell, so the EXIT trap w
 echo "Files in $DEST/src. Starting the setup ..."
 echo
 # The setup asks questions: give it the terminal even when this script came through a pipe.
-if [ -r /dev/tty ]; then exec python3 "$DEST/src/bin/ids-pi" setup "$@" </dev/tty; fi
+# (-r isn't enough: without a terminal /dev/tty exists but can't be opened, so try opening it.)
+if (exec </dev/tty) 2>/dev/null; then exec python3 "$DEST/src/bin/ids-pi" setup "$@" </dev/tty; fi
 exec python3 "$DEST/src/bin/ids-pi" setup "$@"
