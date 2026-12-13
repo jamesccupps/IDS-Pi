@@ -24,8 +24,9 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 *The pictures come from the console's demo mode: made-up devices and documentation-range addresses.*
 
 > **Status:** the detection code has run on a real home network since the start. This public version adds the
-> guided setup and moves every setting into one file. Neither it nor the installer has yet been run end to end on
-> a fresh Pi, so expect to fix small things, and please [report them](https://github.com/jamesccupps/IDS-Pi/issues).
+> guided setup and one settings file; its one-line installer has run end to end on a Raspberry Pi 5 with Raspberry Pi
+> OS based on Debian 13. Debian 12 and other setups are less tried, so please
+> [report anything that trips you up](https://github.com/jamesccupps/IDS-Pi/issues).
 
 ## What it does
 

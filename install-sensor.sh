@@ -35,7 +35,7 @@ case "$CODENAME" in
 esac
 [ "$(dpkg --print-architecture)" = arm64 ] || echo "Warning: not a 64-bit Arm system; only Raspberry Pi OS (64-bit) is tested."
 export DEBIAN_FRONTEND=noninteractive
-APT=(-y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+APT=(-y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Acquire::Retries=5)  # retries: slow Wi-Fi drops downloads
 step() { echo; echo "== $*"; }
 LIB=/usr/local/lib/ids-pi
 
@@ -66,7 +66,7 @@ if [ "$CODENAME" = bookworm ]; then  # Debian 12's own Suricata is 6.x: take 7.x
 fi
 curl -fsSL "https://download.opensuse.org/repositories/security:zeek/$ZEEK_REPO/Release.key" | gpg --dearmor --yes -o /etc/apt/trusted.gpg.d/security_zeek.gpg
 echo "deb http://download.opensuse.org/repositories/security:/zeek/$ZEEK_REPO/ /" > /etc/apt/sources.list.d/zeek.list
-apt-get update -q
+apt-get update -q -o Acquire::Retries=5
 [ "$UPDATE" = yes ] || apt-get "${APT[@]}" full-upgrade
 apt-get "${APT[@]}" "${SURICATA_FROM[@]}" install suricata suricata-update
 apt-get "${APT[@]}" --no-install-recommends install zeek-lts
@@ -102,6 +102,7 @@ install -m 644 suricata/disable.conf /etc/suricata/disable.conf
 install -m 644 suricata/modify.conf /etc/suricata/modify.conf
 install -m 755 bin/tune-suricata.py /usr/local/sbin/tune-suricata.py
 STARTS_MAX_GB=$(S pcap.starts_gb) /usr/local/sbin/tune-suricata.py
+suricata-update update-sources -q || true  # the current list of rule sources (otherwise the bundled, older one)
 for s in abuse.ch/feodotracker abuse.ch/sslbl-blacklist stamus/lateral; do suricata-update enable-source "$s" -q || true; done
 suricata-update -q
 suricata -T -c $Y >/dev/null

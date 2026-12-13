@@ -4,7 +4,7 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
-## [0.9.0] — first public release
+## [0.9.0] — 2026-12-13, first public release
 
 The first public version.
 
@@ -32,5 +32,12 @@ The first public version.
 - Optional: UniFi (names, blocks checked against the capture, block rules), Home Assistant, Tailscale, Explain with
   Claude or a local model.
 
-### Known limits
-- The installer has not yet been run end to end on a fresh Pi.
+### Tested
+- The one-line installer, end to end, on a Raspberry Pi 5 (8 GB) with Raspberry Pi OS based on Debian 13 (an
+  already-used card): every service up, 65,000+ rules, Zeek with two workers, the console and its pages.
+- Not yet: Debian 12, and a long run against a real mirror port with this version (the detection code itself has).
+
+### Fixed before release
+- The console's Search page could be made to run script through a crafted link (found by CodeQL), and the device
+  page looked up its tab by any name from the link.
+- Setup accepted only disks with 20 GB free; 12 GB is enough. apt now retries downloads on slow links.

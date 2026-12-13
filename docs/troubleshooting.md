@@ -27,6 +27,7 @@ IDS-Pi doctor 0.9.0 (listening 8 s on the mirror)
 | A network is missing from the list | It had no traffic in that minute, or it's on another switch. Answer **n** at *Use these networks?* and type them all in, or run the setup again later. |
 | The router address says *(guess)* | It didn't see the router answer during the minute. Check it: it's usually the network's `.1`. |
 | The install stopped with an error | Read the last lines; most are a download that failed (internet, a mirror server). Run `sudo ids-pi setup` again: every step is safe to repeat. |
+| The install crawls, or downloads time out | Usually weak Wi-Fi (check the signal in your router; under about -70 dBm is slow). Move the Pi closer to an access point, or plug its Ethernet into an ordinary switch port just for the install: the installer turns that port into the capture port later and carries on over Wi-Fi. |
 | `curl ... | sudo bash` does nothing | Make sure the Pi has internet (`ping deb.debian.org`). Or download and run it in two steps: `curl -fsSLO https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh && sudo bash get.sh`. |
 
 ## The console
