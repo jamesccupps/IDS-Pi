@@ -1,0 +1,19 @@
+// ids-pi: automatic updates for the sensor itself (it watches the network, so it must stay patched).
+// Debian security fixes, Raspberry Pi OS (kernel, firmware), and Suricata's patch releases from bookworm-backports.
+// Zeek (OBS repo) is NOT here: a new Zeek can break its zkg packages, so it's updated by hand.
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename},label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-updates";
+        "origin=Raspberry Pi Foundation,codename=${distro_codename},label=Raspberry Pi Foundation";
+        "origin=Debian Backports,codename=${distro_codename}-backports,label=Debian Backports";
+};
+// Keep our edited configs (suricata.yaml etc.) when a package ships a new one.
+Dpkg::Options {
+        "--force-confdef";
+        "--force-confold";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::SyslogEnable "true";

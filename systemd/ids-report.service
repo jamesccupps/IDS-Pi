@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily IDS report (beacons, Suricata summary, busiest devices)
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/ids-analyze.py --daily
+ExecStartPost=-/usr/local/sbin/ids-notify.py --digest

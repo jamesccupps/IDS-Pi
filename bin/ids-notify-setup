@@ -1,0 +1,29 @@
+#!/bin/bash
+# ids-pi: set up phone alerts through ntfy. Saves the topic (and, if your server needs one, an access token) where
+# only root can read them, then sends a test alert. Run as: sudo ids-notify-setup
+#
+# Before this: install the ntfy app on your phone and subscribe to a topic. On the public ntfy.sh server anyone who
+# knows the topic can read it, so pick a long random one (this script can make one for you).
+set -e
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+site() { python3 /usr/local/lib/ids-pi/ids_site.py get "$1"; }
+[ "$(site notify.enabled)" = true ] || { echo "Phone alerts are off: set NOTIFY=yes in site.env and re-run the installer (or set notify.enabled in /etc/ids/site.json)."; exit 1; }
+server=$(site notify.url)
+topic_file=$(site notify.topic_file)
+token_file=$(site notify.token_file)
+echo "Server: $server (change NTFY_URL in site.env for a self-hosted server)."
+suggest="ids-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+read -r -p "Topic to publish to [Enter = $suggest]: " topic
+topic=${topic:-$suggest}
+case "$topic" in
+  *[!A-Za-z0-9_-]*|"") echo "A topic may use letters, digits, - and _ only. Nothing saved."; exit 1 ;;
+esac
+read -r -s -p "Access token, if your server needs one (Enter = none): " token
+echo
+umask 077
+mkdir -p "$(dirname "$topic_file")"
+printf '%s\n' "$topic" > "$topic_file"
+chmod 600 "$topic_file"
+if [ -n "$token" ]; then printf '%s\n' "$token" > "$token_file"; chmod 600 "$token_file"; else rm -f "$token_file"; fi
+echo "Saved. Subscribe to \"$topic\" on $server in the ntfy app if you haven't yet."
+/usr/local/sbin/ids-notify.py --test && echo "A test alert is on its way; real ones follow from now on."

@@ -1,0 +1,103 @@
+# The console, page by page
+
+Open `https://<the Pi's address>:8443` and sign in. With Tailscale on, `https://<name>.<tailnet>.ts.net` needs
+no password. Every page has a time range (1 hour to 14 days) where it makes sense, and the console has its own
+**Help** page.
+
+![The overview](screenshots/overview.png)
+
+## Overview
+
+- **Health tiles**: the capture port, Suricata, Zeek, the packet capture, threat intel, the behaviour analysis,
+  the learning model, phone alerts, UniFi (when on), the backup, the disk, and the Pi's temperature and memory. A
+  red tile has the fix in its text.
+- **Live traffic** on the mirror, every 5 seconds.
+- **Needs attention**: alerts rated high or medium, threat-list matches, malicious-domain and scan notices,
+  and the analysis's findings. Each item has:
+  - **Acknowledge**: hidden until it happens again.
+  - **Snooze 1 h** / **1 day**: hidden for that long, even if it repeats.
+  - **It's normal**: never again. For an item that names a destination, choose *this device* or *any device*.
+    Rules are listed, and can be removed, under Settings.
+  - **Explain** (when on): Claude looks into it and gives a verdict.
+- **Traffic by hour**, **busiest devices**, **apps and services** (~70 services recognised by name),
+  **top destinations**, **connections still open**, **countries**.
+- **Blocked by UniFi** (when on): the gateway's own blocks, each checked against what the capture saw.
+- **Getting started**: a checklist on a new sensor, until traffic has arrived, the first analysis has run and
+  the learning model knows your devices.
+
+## Alerts
+
+![Alerts](screenshots/alerts.png)
+
+Suricata's signature matches, grouped by rule and rated by Emerging Threats' own severity. **All**, **Hide info**
+and **Important** filter by rating, and the page says how many the filter hides. Click a group to see each event:
+
+- **Why?** shows the rule's text, the printable part of the packet, and the URL for web traffic.
+- **Packets** downloads that connection's packets for Wireshark.
+- **Mute rule** keeps a noisy rule out of Needs attention and off your phone; it's still recorded (undo under Status).
+
+## Findings
+
+What the behaviour analysis and the learning model noticed: new devices, scans, big uploads, check-ins on a
+steady timer, IoT devices reaching into your LAN or new countries, newly registered domains, new TLS software,
+the decoy, connections from the internet, unusual hours. **Include notes** adds the informational ones, and
+**Show ones marked fine** the ones you acknowledged.
+
+## Devices and a device's page
+
+![A device's page](screenshots/device.png)
+
+Every device that talked through the link, by MAC, with its name (from UniFi or `names.json`, else its DHCP
+name), traffic, destinations, alerts and the learning model's score. Click one for:
+
+- traffic by hour, its apps and destinations, connections still open;
+- **Behaviour**: the learning model's score for every hour and the device's usual values at each time of day;
+- local peers, connections from outside, DNS lookups, countries;
+- its alerts and findings;
+- TLS fingerprints (JA4) and user agents: the software it runs;
+- **Last 10 min of packets** for Wireshark.
+
+## Insights
+
+The most looked-up names and the names that don't exist; devices using **DNS servers outside your network** or
+**DNS over HTTPS** (lookups your router and this sensor can't see); services devices offer each other; software
+versions seen in unencrypted traffic; certificate problems; long-running connections; and, with UniFi, every block
+the gateway logged.
+
+## Search and Live
+
+**Search** finds connections and DNS lookups from the last 14 days by IP, MAC, port, name or Community ID.
+**Live** shows connections as Zeek finishes them.
+
+## Reports
+
+The daily report, written at 6:30 AM: the day's findings, an alert summary, devices that check in on a steady
+timer to uncommon places, and the busiest devices.
+
+## Evidence
+
+![Evidence](screenshots/evidence.png)
+
+Every detection that could reach your phone gets its packets saved apart from the rolling recordings: the flagged
+connection in full, plus the first packets of the device's other connections around it. Kept 90 days and up to
+20 GB, oldest first; **Keep** holds one forever. Each row shows the verdict from Explain if there is one, and
+**Download** gives you the pcap.
+
+## Capture
+
+The packet stores: every packet (a few days), connection starts (a few weeks) and evidence. Shows how far back
+each reaches and lists the files, each downloadable.
+
+## Status
+
+The sensor itself: services, scheduled jobs (last and next run), the watchdog's sensor events from the last 7
+days, row counts and database sizes, Zeek notices, threat-intel matches, and muted signatures.
+
+## Settings
+
+![Settings](screenshots/settings.png)
+
+Explain's Claude key (stored on the Pi and never shown again), the model, effort and web lookups, a daily limit,
+whether phone alerts wait for Claude's verdict, and what *harmless* verdicts do (arrive quietly, stay off the
+phone, or arrive as usual). Below: everything you marked **It's normal**, with how many times each kept an alert
+off your phone.

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a0e14">
+<title>ids-pi · sign in</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="login">
+  <form id="f">
+    <h1>ids-pi</h1>
+    <div class="dim">Home network monitor</div>
+    <input class="in" type="password" name="password" placeholder="Password" autocomplete="current-password" autofocus required>
+    <button class="btn primary">Sign in</button>
+    <div class="err" id="err"></div>
+  </form>
+</div>
+<script>
+document.getElementById("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const err = document.getElementById("err");
+  err.textContent = "";
+  const r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: e.target.password.value }) });
+  if (r.ok) { location.href = "/"; return; }
+  const j = await r.json().catch(() => ({}));
+  err.textContent = j.error || "Couldn't sign in";
+});
+</script>
+</body>
+</html>

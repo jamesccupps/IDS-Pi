@@ -1,0 +1,9 @@
+[Unit]
+Description=Save the packets of each detection (evidence store, /srv/evidence)
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=20min
+ExecStart=/usr/local/sbin/ids-evidence.py

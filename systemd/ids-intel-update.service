@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Zeek threat-intel feeds (abuse.ch, Spamhaus DROP, Tor exits)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/ids-intel-update.py

@@ -1,0 +1,7 @@
+# Your own settings and anything a test or demo run leaves behind
+site.env
+__pycache__/
+*.pyc
+.pytest_cache/
+*.pcap
+tools/_overview.png

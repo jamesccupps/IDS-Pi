@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+"""ids-pi: set up, check, update and remove an IDS-Pi sensor.
+
+  sudo ids-pi setup       guided setup: checks the Pi, finds your networks on the mirror port, installs
+  sudo ids-pi doctor      checks everything and says how to fix what isn't right
+  ids-pi status           a short summary
+  sudo ids-pi update      install the latest release (your settings and data stay)
+  sudo ids-pi passwd      set the console password
+  sudo ids-pi alerts      set up phone alerts (ntfy)
+  sudo ids-pi uninstall   remove IDS-Pi (your data stays unless you add --purge)
+  ids-pi version
+"""
+import argparse, getpass, json, os, shutil, ssl, subprocess, sys, tarfile, tempfile, time, urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
+import ids_site  # noqa: E402
+import ids_setup  # noqa: E402
+
+UTF8 = (sys.stdout.encoding or "").lower().startswith("utf")
+MARK = {"ok": "✓" if UTF8 else "OK", "warn": "!" if UTF8 else "!!", "fail": "✗" if UTF8 else "XX", "info": "·"}
+COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+TINT = {"ok": "32", "warn": "33", "fail": "31", "info": "2", "head": "1"}
+SOURCE_FILE = "/etc/ids/source"        # where the installer ran from (update and setup use it)
+SRC_HOME = "/opt/ids-pi"               # get.sh keeps the downloaded release here
+AUTO = False                           # --yes: take every default
+
+
+def paint(kind, text):
+    return f"\033[{TINT[kind]}m{text}\033[0m" if COLOR else text
+
+
+def line(kind, title, detail="", fix=""):
+    print(f"  {paint(kind, MARK[kind])} {title}" + (f": {detail}" if detail else ""))
+    if fix:
+        for part in fix.split("\n"):
+            print(f"      {paint('info', '→')} {part}")
+
+
+def head(text):
+    print("\n" + paint("head", text))
+
+
+def need_root():
+    if os.geteuid() != 0:
+        sys.exit("Run it with sudo: sudo ids-pi " + " ".join(sys.argv[1:]))
+
+
+def ask(question, default=""):
+    if AUTO:
+        return default
+    hint = f" [{default}]" if default else ""
+    try:
+        answer = input(f"  {question}{hint}: ").strip()
+    except EOFError:
+        answer = ""
+    return answer or default
+
+
+def yes(question, default=False):
+    if AUTO:
+        return default
+    while True:
+        a = ask(question + (" [Y/n]" if default else " [y/N]")).lower()
+        if not a:
+            return default
+        if a in ("y", "yes", "n", "no"):
+            return a.startswith("y")
+
+
+def secret(question):
+    if AUTO:
+        return ""
+    try:
+        return getpass.getpass(f"  {question}: ").strip()
+    except EOFError:
+        return ""
+
+
+def source_dir():
+    """The folder with install-sensor.sh: this script's own folder's parent when run from a download, else the one
+    the installer recorded."""
+    mine = os.path.dirname(HERE)
+    if os.path.exists(os.path.join(mine, "install-sensor.sh")):
+        return mine
+    rec = ids_setup.read(SOURCE_FILE).strip()
+    if rec and os.path.exists(os.path.join(rec, "install-sensor.sh")):
+        return rec
+    sys.exit("Can't find the IDS-Pi files (install-sensor.sh). Download them again: see " + ids_site.HOMEPAGE)
+
+
+def run(cmd, **kw):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 30), **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 1, "", str(e))
+
+
+# ------------------------------------------------------------------ setup
+
+MIRROR_HELP = """Set the switch to copy (mirror) the port your router's uplink is plugged into, both directions, to the
+port this Pi's {cap} is plugged into. Roughly:
+  UniFi:    UniFi Network > the switch > the Pi's port > Port Mirroring (source: the uplink port)
+  TP-Link:  Monitoring / L2 Features > Port Mirror (mirroring port: the Pi's; mirrored: the uplink, both ways)
+  Netgear:  Monitoring > Mirroring (source: the uplink port; destination: the Pi's port)
+Step by step with pictures: {docs}/mirror-port.md"""
+
+
+def show_checks(rows):
+    for level, title, detail in rows:
+        line(level, title, detail)
+    return [r for r in rows if r[0] == "fail"]
+
+
+def discover(cap, seconds):
+    head(f"Finding your networks: listening on {cap} for {seconds} s (it never sends anything)")
+    width = 0
+
+    def progress(obs, left):
+        nonlocal width
+        msg = f"  {obs.frames:,} packets, {len({ip for (_, ip) in obs.sources}):,} addresses ... {left:.0f} s left"
+        print("\r" + msg.ljust(width), end="", flush=True)
+        width = len(msg)
+    try:
+        obs = ids_setup.listen(cap, seconds, progress=None if AUTO else progress)
+    except PermissionError:
+        sys.exit("Listening needs root: run it with sudo.")
+    except OSError as e:
+        print()
+        line("fail", f"Couldn't listen on {cap}", str(e))
+        return None, []
+    print("\r" + " " * width + "\r", end="")
+    for level, text in obs.verdict():
+        line(level, text)
+    return obs, obs.networks()
+
+
+def manual_networks():
+    print("  Enter each network as address/size (e.g. 192.168.1.0/24) and its router address. Empty to finish.")
+    nets = []
+    while True:
+        cidr = ask("Network")
+        if not cidr:
+            return nets
+        try:
+            import ipaddress
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            print("  That isn't a network: write it like 192.168.1.0/24.")
+            continue
+        gw = ask("Its router (gateway) address", str(net.network_address + 1))
+        nets.append({"cidr": str(net), "gateway": gw, "vlan": None, "hosts": 0})
+
+
+def name_networks(nets, mgmt_ip, existing):
+    """Ask a name and a kind (normal / IoT / guest) for each network."""
+    import ipaddress
+    old_names = {}
+    for item in existing.get("NETWORKS", "").split():
+        n, _, c = item.partition("=")
+        old_names[c] = n.replace("_", " ")
+    old_iot, old_guest = set(existing.get("IOT_NETS", "").split()), set(existing.get("GUEST_NETS", "").split())
+    used, out = set(), []
+    for i, n in enumerate(nets, 1):
+        net = ipaddress.ip_network(n["cidr"])
+        default = old_names.get(n["cidr"]) or ("LAN" if mgmt_ip and ipaddress.ip_address(mgmt_ip) in net else
+                                              f"VLAN {n['vlan']}" if n.get("vlan") else f"Network {i}")
+        while default in used:
+            default += " 2"
+        name = ask(f"Name for {n['cidr']}", default)
+        used.add(name)
+        key = ids_setup.env_name(name)
+        kind_default = "iot" if key in old_iot else "guest" if key in old_guest else "normal"
+        kind = ask("  Kind: normal, iot (smart-home gadgets: stricter checks) or guest", kind_default).lower()
+        out.append(dict(n, name=name, kind=kind if kind in ("normal", "iot", "guest") else "normal"))
+    return out
+
+
+def cmd_setup(a):
+    global AUTO
+    AUTO = a.yes
+    need_root()
+    src = source_dir()
+    print(paint("head", f"IDS-Pi setup {ids_site.VERSION}") + "  (Enter takes the answer in [brackets]; Ctrl+C stops)")
+    existing = {}
+    if os.path.exists(a.env):
+        existing = ids_site.parse_env(ids_setup.read(a.env))
+        print(f"  Your current settings are the defaults ({a.env}).")
+
+    head("1. This Pi")
+    f = ids_setup.facts()
+    fails = show_checks(ids_setup.check_machine(f))
+    if fails and not a.force:
+        sys.exit("\nFix the items marked above, then run sudo ids-pi setup again (--force skips these checks).")
+
+    head("2. Ports")
+    mgmt_ip = (f["addresses"].get(f["mgmt"]) or [""])[0].split("/")[0] if f["mgmt"] else ""
+    cap = existing.get("CAPTURE_IFACE") or ids_setup.pick_capture(f) or "eth0"
+    line("ok", f"Management: {f['mgmt']}", f"{mgmt_ip} (you reach the Pi and its console through this)")
+    cap = ask("Capture port (plugged into the mirror port)", cap)
+    port = next((p for p in f["ports"] if p["name"] == cap), None)
+    if not port:
+        sys.exit(f"There's no port called {cap}.")
+    if cap == f["mgmt"]:
+        sys.exit(f"{cap} is the port you're connected through. Connect the Pi over Wi-Fi first, then run setup again.")
+    while not ids_setup.read(f"/sys/class/net/{cap}/carrier").strip() == "1":
+        line("warn", f"{cap} has no link", "plug it into the switch port that will get the mirror")
+        if AUTO or ask("Press Enter to check again, or type s to skip").lower().startswith("s"):
+            break
+    if ids_setup.read(f"/sys/class/net/{cap}/carrier").strip() == "1":
+        line("ok", f"Capture: {cap}", f"link at {ids_setup.read(f'/sys/class/net/{cap}/speed').strip()} Mb/s")
+
+    head("3. Your networks")
+    nets = []
+    if a.listen:
+        while True:
+            obs, nets = discover(cap, a.listen)
+            if nets:
+                break
+            print("\n" + MIRROR_HELP.format(cap=cap, docs=ids_site.DOCS))
+            choice = "m" if AUTO else ask("r = listen again, m = type the networks in, q = quit", "r").lower()
+            if choice.startswith("q"):
+                sys.exit(1)
+            if choice.startswith("m"):
+                break
+    if nets:
+        print(f"\n  {'Network':<20} {'Devices':>8}  {'Router':<16} VLAN")
+        for n in nets:
+            print(f"  {n['cidr']:<20} {n['hosts']:>8}  {(n['gateway'] or '?') + (' (guess)' if n.get('gateway_how') == 'guess' else ''):<16} "
+                  f"{n['vlan'] if n['vlan'] is not None else '-'}")
+        if not yes("Use these networks?", True):
+            nets = manual_networks()
+    elif existing.get("NETWORKS") and yes("Keep the networks from your current settings?", True):
+        nets = []
+        for item in existing["NETWORKS"].split():
+            name, _, cidr = item.partition("=")
+            nets.append({"cidr": cidr, "gateway": None, "vlan": None, "hosts": 0, "name": name})
+        gws = existing.get("GATEWAYS", "").split()
+        for n, g in zip(nets, gws):
+            n["gateway"] = g
+    else:
+        nets = manual_networks()
+    if not nets:
+        sys.exit("No networks: nothing to watch. Set up the mirror (see above) and run sudo ids-pi setup again.")
+    for n in nets:
+        if not n.get("gateway"):
+            import ipaddress
+            n["gateway"] = ask(f"Router address on {n['cidr']}", str(ipaddress.ip_network(n["cidr"]).network_address + 1))
+    nets = name_networks(nets, mgmt_ip, existing)
+    import ipaddress
+    if mgmt_ip and not any(ipaddress.ip_address(mgmt_ip) in ipaddress.ip_network(n["cidr"]) for n in nets):
+        own = str(ipaddress.ip_network(mgmt_ip + "/24", strict=False))
+        if yes(f"The Pi's own address {mgmt_ip} isn't in these networks. Add {own}?", True):
+            nets += name_networks([{"cidr": own, "gateway": f["gateway"], "vlan": None, "hosts": 0}], mgmt_ip, existing)
+
+    head("4. Storage")
+    ring, floor, ev, starts = ids_setup.recommend_budget(f["disk_total"], f["disk_free"])
+    print(f"  {f['disk_free'] / 1e9:.0f} GB free. Suggested: every packet up to {ring} GB (about {max(1, ring // 40)} "
+          f"day(s) on a busy home network), the start of every connection up to {starts} GB (a few weeks), "
+          f"detections' packets up to {ev} GB, and always {floor} GB left free.")
+    if not yes("Use that?", True):
+        ring = int(ask("Every packet: at most (GB)", str(ring)))
+        starts = int(ask("Connection starts: at most (GB)", str(starts)))
+        ev = int(ask("Detections' packets: at most (GB)", str(ev)))
+        floor = int(ask("Always leave free (GB)", str(floor)))
+
+    head("5. Extras (all optional; you can change them later with sudo ids-pi setup)")
+    g = lambda k, d="no": existing.get(k, d)
+    on = lambda k, d="no": ids_site._yes(g(k, d))
+    notify = yes("Phone alerts through the free ntfy app?", on("NOTIFY"))
+    ntfy = ask("ntfy server", g("NTFY_URL", "https://ntfy.sh")) if notify else g("NTFY_URL", "https://ntfy.sh")
+    claude = yes("Explain alerts with Claude (needs a Claude API key; about a cent an answer)?", on("CLAUDE"))
+    unifi = yes("Do you use UniFi (names devices, checks your block rules)?", on("UNIFI"))
+    unifi_url = unifi_key = ""
+    if unifi and not os.path.exists("/etc/ids/unifi.env"):
+        unifi_url = ask("UniFi gateway address", "https://" + (nets[0]["gateway"] or ""))
+        unifi_key = secret("A View Only admin's API key (UniFi Network > Settings > Control Plane > Integrations; "
+                           "Enter = add it later)")
+    ha = ask("Home Assistant address for a status webhook (Enter = none)", g("HOME_ASSISTANT_URL", ""))
+    ha_hook = ""
+    if ha and not os.path.exists("/etc/ids/ha-webhook"):
+        ha_hook = secret("Its webhook id (docs/home-assistant.md; Enter = add it later)")
+    tailscale = False
+    try:
+        running = json.loads(run(["tailscale", "status", "--json"]).stdout or "{}").get("BackendState") == "Running"
+    except ValueError:
+        running = False
+    if running:
+        tailscale = yes("Open the console through Tailscale too?", on("TAILSCALE"))
+    decoy = yes("Run the decoy (a fake NAS that catches anything probing your network)?", on("DECOY", "yes"))
+    country = ask("Your country, two letters (highlights traffic abroad; Enter = skip)", g("HOME_COUNTRY", "")).upper()[:2]
+
+    values = {
+        "SENSOR_NAME": g("SENSOR_NAME", "ids-pi"), "SENSOR_IP": mgmt_ip, "CAPTURE_IFACE": cap,
+        "ZEEK_WORKERS": g("ZEEK_WORKERS", "2" if f["memory"] >= 7 * 2**30 else "1"),
+        "NETWORKS": " ".join(f"{ids_setup.env_name(n['name'])}={n['cidr']}" for n in nets),
+        "GATEWAYS": " ".join(n["gateway"] for n in nets if n.get("gateway")),
+        "IOT_NETS": " ".join(ids_setup.env_name(n["name"]) for n in nets if n["kind"] == "iot"),
+        "GUEST_NETS": " ".join(ids_setup.env_name(n["name"]) for n in nets if n["kind"] == "guest"),
+        "ALLOWED_INTO_LAN": g("ALLOWED_INTO_LAN", ""), "HOME_COUNTRY": country,
+        "NETWORK_NOTES": g("NETWORK_NOTES", ""),
+        "PCAP_MAX_GB": ring, "PCAP_MIN_FREE_GB": floor, "STARTS_MAX_GB": starts,
+        "EVIDENCE_KEEP_DAYS": g("EVIDENCE_KEEP_DAYS", "90"),
+        "EVIDENCE_MAX_GB": ev, "BACKUP_DIR": g("BACKUP_DIR", "/mnt/sdbackup"), "CONSOLE_URL": g("CONSOLE_URL", ""),
+        "NOTIFY": notify, "NTFY_URL": ntfy, "QUIET_HOURS": g("QUIET_HOURS", "22 7"), "NTFY_ACTIONS": on("NTFY_ACTIONS"),
+        "TAILSCALE": tailscale, "UNIFI": unifi, "HOME_ASSISTANT_URL": ha, "CLAUDE": claude,
+        "OLLAMA_URL": g("OLLAMA_URL", ""), "OLLAMA_MODEL": g("OLLAMA_MODEL", "llama3.1:8b"), "DECOY": decoy,
+        "DECOY_IGNORE": g("DECOY_IGNORE", ""), "ICS": on("ICS"), "UPDATE_CHECK": on("UPDATE_CHECK", "yes"),
+    }
+    template = ids_setup.read(os.path.join(src, "site.env.example"))
+    text = ids_setup.render_env(template, values)
+    bad = ids_site.problems(ids_site.from_env(ids_site.parse_env(text)))
+    if bad:
+        sys.exit("These settings don't work yet:\n  - " + "\n  - ".join(bad))
+
+    head("6. Ready")
+    for n in nets:
+        print(f"  {n['name']:<14} {n['cidr']:<18} router {n['gateway']:<15} {n['kind']}")
+    extras = [x for x, v in (("phone alerts", notify), ("Claude", claude), ("UniFi", unifi), ("Home Assistant", ha),
+                             ("Tailscale", tailscale), ("decoy", decoy)) if v]
+    print(f"  Capture {cap} · console at https://{mgmt_ip}:8443 · extras: {', '.join(extras) or 'none'}")
+    os.makedirs(os.path.dirname(a.env), exist_ok=True)
+    with open(a.env, "w") as fh:
+        fh.write(text)
+    os.chmod(a.env, 0o644)
+    for path, body in (("/etc/ids/unifi.env", f"UNIFI_URL={unifi_url}\nUNIFI_API_KEY={unifi_key}\n" if unifi_key else ""),
+                       ("/etc/ids/ha-webhook", ha_hook + "\n" if ha_hook else "")):
+        if body:  # secrets: readable by root only
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(body)
+    print(f"  Saved {a.env}.")
+    if a.no_install:
+        print(f"  Install later with: sudo bash {src}/install-sensor.sh --env {a.env}")
+        return
+    if not yes("Install now? It takes 20 to 30 minutes", True):
+        print(f"  Install later with: sudo ids-pi setup, or sudo bash {src}/install-sensor.sh --env {a.env}")
+        return
+    r = subprocess.run(["bash", os.path.join(src, "install-sensor.sh"), "--env", a.env])
+    if r.returncode != 0:
+        sys.exit("\nThe install stopped with an error (above). Fix it and run sudo ids-pi setup again: every step "
+                 "is safe to repeat. Help: " + ids_site.DOCS + "/troubleshooting.md")
+    after_install(values, mgmt_ip)
+
+
+def after_install(values, mgmt_ip):
+    head("7. The console password")
+    conf = "/var/lib/ids-console/console.json"
+    has_pw = "password" in ids_setup.read(conf)
+    if not AUTO and (not has_pw or yes("Change the console password?", False)):
+        subprocess.run(["/usr/local/bin/ids-console", "passwd"])
+    if values["NOTIFY"] and not AUTO and not os.path.exists("/etc/ids/notify-topic"):
+        head("8. Phone alerts")
+        subprocess.run(["/usr/local/sbin/ids-notify-setup"])
+    head("Checking the result")
+    cmd_doctor(argparse.Namespace(sample=8, quiet_ok=True))
+    print(f"""
+{paint('head', 'Done.')} Open the console: https://{mgmt_ip}:8443  (your browser warns once about the
+self-signed certificate: continue to the site)
+
+  - The first behaviour analysis runs within the hour; the learning model needs a day or two of traffic.
+  - sudo ids-pi doctor checks everything, sudo ids-pi update installs new releases.
+  - Help: the console's Help page, or {ids_site.DOCS}""")
+
+
+# ------------------------------------------------------------------ doctor and status
+
+def svc(unit):
+    return run(["systemctl", "is-active", unit]).stdout.strip() or "unknown"
+
+
+def doctor_rows(site, sample=8):
+    """[(level, title, detail, fix)]: everything that has to be right for the sensor to see and report."""
+    rows = []
+    add = lambda *r: rows.append(r if len(r) == 4 else r + ("",))
+    bad = ids_site.problems(site.data)
+    add("fail" if bad else "ok", "Settings", "; ".join(bad) if bad else os.environ.get("IDS_SITE") or ids_site.PATH,
+        "Run sudo ids-pi setup" if bad else "")
+    cap = site.iface
+    carrier = ids_setup.read(f"/sys/class/net/{cap}/carrier").strip() == "1"
+    add("ok" if carrier else "fail", f"Capture port {cap}",
+        f"link at {ids_setup.read(f'/sys/class/net/{cap}/speed').strip()} Mb/s" if carrier else "no link",
+        "" if carrier else "Plug the Pi's Ethernet into the switch port that gets the mirror, and check that port is up.")
+    if carrier and sample:
+        rx = lambda: int(ids_setup.read(f"/sys/class/net/{cap}/statistics/rx_packets", "0") or 0)
+        r0 = rx()
+        try:
+            obs = ids_setup.listen(cap, sample)
+            for level, text in obs.verdict():
+                add(level, "Mirror", text, "" if level == "ok" else MIRROR_HELP.format(cap=cap, docs=ids_site.DOCS))
+            import ipaddress
+            seen = obs.networks(min_hosts=1)
+            missing = [n["cidr"] for n in seen if not any(ipaddress.ip_network(n["cidr"]).subnet_of(c) or
+                                                          c.subnet_of(ipaddress.ip_network(n["cidr"]))
+                                                          for c in site.networks.values())]
+            if missing:
+                add("warn", "Networks", f"traffic from {', '.join(missing)}, which isn't in your settings",
+                    "Add it with sudo ids-pi setup, or it counts as the internet.")
+        except OSError as e:
+            moved = rx() - r0
+            add("ok" if moved else "fail", "Packets arriving", f"{moved:,} in {sample} s" if moved else
+                f"none ({e})", "" if moved else MIRROR_HELP.format(cap=cap, docs=ids_site.DOCS))
+    units = [("suricata", "Suricata"), ("pcap-ring", "Full packet capture"), ("ids-console", "Console")]
+    if site.on("decoy"):
+        units.append(("ids-decoy", "Decoy"))
+    for unit, what in units:
+        st = svc(unit)
+        add("ok" if st in ("active", "reloading") else "fail", what, st,
+            "" if st in ("active", "reloading") else f"sudo systemctl restart {unit}; then journalctl -u {unit} -n 50")
+    z = run([site.path("zeek", "bin", "zeekctl"), "status"], timeout=60)
+    nodes = [l.split() for l in z.stdout.splitlines() if len(l.split()) > 3 and l.split()[1] in
+             ("standalone", "logger", "manager", "proxy", "worker")]
+    ok = bool(nodes) and all(n[3] == "running" for n in nodes)
+    add("ok" if ok else "fail", "Zeek", f"{len(nodes)} process(es) running" if ok else (z.stdout.strip()[-200:] or z.stderr.strip()[-200:]),
+        "" if ok else "sudo systemctl restart zeek; if it fails: sudo /opt/zeek/bin/zeekctl diag")
+    wd = {}
+    try:
+        wd = json.load(open(site.path("analyze", "watchdog.json")))
+    except (OSError, ValueError):
+        pass
+    for name, (sev, text) in (wd.get("problems") or {}).items():
+        add("fail" if sev == "high" else "warn", "Watchdog", text)
+    st = os.statvfs("/")
+    free = st.f_bavail / st.f_blocks
+    add("ok" if free >= .1 else "warn" if free >= .05 else "fail", "Disk", f"{free:.0%} free ({st.f_bavail * st.f_frsize / 1e9:.0f} GB)",
+        "" if free >= .1 else "Lower PCAP_MAX_GB with sudo ids-pi setup.")
+    temp = int(ids_setup.read("/sys/class/thermal/thermal_zone0/temp", "0") or 0) / 1000
+    if temp:
+        add("ok" if temp < 75 else "warn", "Temperature", f"{temp:.0f} °C", "" if temp < 75 else "Add the active cooler.")
+    thr = run(["vcgencmd", "get_throttled"]).stdout
+    if "=" in thr:
+        bits = int(thr.strip().split("=")[1], 16)
+        add("ok" if not bits & 0x50005 else "warn", "Power", "steady" if not bits & 0x50005 else f"throttled ({thr.strip()})",
+            "" if not bits & 0x50005 else "Use the official 27 W power supply.")
+    sync = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"]).stdout.strip()
+    if sync:
+        add("ok" if sync == "yes" else "warn", "Clock", "synchronised" if sync == "yes" else "not synchronised",
+            "" if sync == "yes" else "Times in alerts may be off: sudo timedatectl set-ntp true")
+    for label, path, hours in (("Suricata rules", site.path("suricata_rules"), 96),
+                               ("Threat intel", site.path("zeek_intel", "feeds.intel"), 48)):
+        try:
+            age = (time.time() - os.path.getmtime(path)) / 3600
+            add("ok" if age < hours else "warn", label, f"updated {age:.0f} h ago",
+                "" if age < hours else "Check the internet connection; sudo systemctl start suricata-update ids-intel-update")
+        except OSError:
+            add("warn", label, "not downloaded yet", "sudo systemctl start suricata-update ids-intel-update")
+    port = int(site.get("console.lan_port", 8443))
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        urllib.request.urlopen(f"https://127.0.0.1:{port}/login", timeout=5, context=ctx).read(100)
+        pw = "password" in ids_setup.read(site.path("console", "console.json"))
+        add("ok" if pw else "warn", "Console", f"answers on port {port}" + ("" if pw else ", no password yet"),
+            "" if pw else "sudo ids-pi passwd")
+    except OSError as e:
+        add("fail", "Console", f"no answer on port {port} ({getattr(e, 'reason', e)})", "sudo systemctl restart ids-console")
+    if site.on("notify"):
+        topic = os.path.exists(site.get("notify.topic_file"))
+        state = {}
+        try:
+            state = json.load(open(site.path("analyze", "notify.json")))
+        except (OSError, ValueError):
+            pass
+        add("fail" if state.get("error") else "ok" if topic else "warn", "Phone alerts",
+            state.get("error") or ("set up" if topic else "no topic yet"),
+            "" if topic and not state.get("error") else "sudo ids-pi alerts")
+    bdir = site.get("backup.dir")
+    mounted = run(["mountpoint", "-q", bdir]).returncode == 0
+    add("ok" if mounted else "warn", "Backup drive", bdir + (" mounted" if mounted else " isn't mounted"),
+        "" if mounted else "Optional: mount a second drive there (e.g. the SD card) for the nightly settings backup.")
+    return rows
+
+
+def cmd_doctor(a):
+    need_root()
+    site = ids_site.load()
+    print(paint("head", f"IDS-Pi doctor {ids_site.VERSION}") + (f" (listening {a.sample} s on the mirror)" if a.sample else ""))
+    rows = doctor_rows(site, a.sample)
+    for level, title, detail, fix in rows:
+        if level == "ok" and getattr(a, "quiet_ok", False):
+            continue
+        line(level, title, detail, fix)
+    fails, warns = sum(r[0] == "fail" for r in rows), sum(r[0] == "warn" for r in rows)
+    print(f"\n  {len(rows) - fails - warns} fine" + (f", {warns} to look at" if warns else "") +
+          (f", {paint('fail', str(fails) + ' problem' + ('s' if fails > 1 else ''))}" if fails else ""))
+    return 1 if fails else 0
+
+
+def cmd_status(a):
+    site = ids_site.load()
+    print(paint("head", f"IDS-Pi {ids_site.VERSION}") + f" on {site.name}")
+    ips = sorted(site.sensor_ips)
+    print(f"  Console      https://{ips[0] if ips else '<this Pi>'}:{site.get('console.lan_port', 8443)}")
+    units = ["suricata", "zeek", "pcap-ring", "ids-console"] + (["ids-decoy"] if site.on("decoy") else [])
+    states = {u: svc(u) for u in units}
+    down = [u for u, s in states.items() if s not in ("active", "reloading")]
+    print(f"  Services     {'all running' if not down else 'NOT running: ' + ', '.join(down)}")
+    cap = site.iface
+    p0 = int(ids_setup.read(f"/sys/class/net/{cap}/statistics/rx_packets", "0") or 0)
+    time.sleep(2)
+    p1 = int(ids_setup.read(f"/sys/class/net/{cap}/statistics/rx_packets", "0") or 0)
+    link = ids_setup.read(f"/sys/class/net/{cap}/carrier").strip() == "1"
+    print(f"  Mirror       {cap}: " + (f"{(p1 - p0) / 2:,.0f} packets/s" if link else "NO LINK"))
+    try:
+        import sqlite3
+        c = sqlite3.connect(f"file:{site.path('console', 'console.db')}?mode=ro", uri=True, timeout=5)
+        since = time.time() - 86400
+        ranks = dict(c.execute("SELECT rank, COUNT(*) FROM alerts WHERE ts > ? GROUP BY rank", (since,)).fetchall())
+        devs = c.execute("SELECT COUNT(DISTINCT mac) FROM roll_dev WHERE hour >= ?", (since,)).fetchone()[0]
+        c.close()
+        print(f"  Last 24 h    {ranks.get(1, 0)} high, {ranks.get(2, 0)} medium, {ranks.get(3, 0)} low alerts · {devs} devices")
+    except Exception:
+        print("  Last 24 h    (no data yet, or run with sudo)")
+    d = shutil.disk_usage("/")
+    print(f"  Disk         {d.free / 1e9:.0f} GB free of {d.total / 1e9:.0f} GB")
+    print("  More:        sudo ids-pi doctor")
+
+
+# ------------------------------------------------------------------ update
+
+def latest_release():
+    req = urllib.request.Request(f"https://api.github.com/repos/{ids_site.REPO}/releases/latest",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": f"IDS-Pi/{ids_site.VERSION}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        d = json.loads(r.read())
+    return d["tag_name"], d["tarball_url"], d.get("html_url", "")
+
+
+def newer(tag, current=ids_site.VERSION):
+    parse = lambda v: tuple(int(x) for x in v.lstrip("v").split("-")[0].split(".")[:3] if x.isdigit())
+    try:
+        return parse(tag) > parse(current)
+    except ValueError:
+        return False
+
+
+def cmd_update(a):
+    need_root()
+    src = source_dir()
+    if os.path.isdir(os.path.join(src, ".git")):
+        print(f"Updating the git checkout in {src}")
+        r = subprocess.run(["git", "-C", src, "pull", "--ff-only"])
+        if r.returncode:
+            sys.exit("git pull failed: resolve it, then run sudo ids-pi update again.")
+    else:
+        try:
+            tag, url, page = latest_release()
+        except OSError as e:
+            sys.exit(f"Couldn't ask GitHub for the latest release: {e}")
+        print(f"Installed: {ids_site.VERSION}. Latest release: {tag.lstrip('v')}  ({page})")
+        if not newer(tag) and not a.force:
+            print("Already up to date.")
+            return
+        if a.check:
+            return
+        if not yes(f"Install {tag.lstrip('v')} now? Your settings and data stay", True):
+            return
+        os.makedirs(SRC_HOME, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SRC_HOME) as tmp:
+            tgz = os.path.join(tmp, "release.tar.gz")
+            req = urllib.request.Request(url, headers={"User-Agent": f"IDS-Pi/{ids_site.VERSION}"})
+            with urllib.request.urlopen(req, timeout=120) as r, open(tgz, "wb") as fh:
+                shutil.copyfileobj(r, fh)
+            out = os.path.join(tmp, "src")
+            with tarfile.open(tgz) as t:
+                top = os.path.commonpath(t.getnames())
+                kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+                t.extractall(out, **kw)
+            new = os.path.join(SRC_HOME, "src.new")
+            shutil.rmtree(new, ignore_errors=True)
+            shutil.move(os.path.join(out, top), new)
+        dest = os.path.join(SRC_HOME, "src")
+        old = os.path.join(SRC_HOME, "src.old")
+        shutil.rmtree(old, ignore_errors=True)
+        if os.path.exists(dest):
+            os.rename(dest, old)
+        os.rename(new, dest)
+        src = dest
+    env = ids_site.ENV_PATH
+    if not os.path.exists(env):
+        sys.exit(f"No {env}: run sudo ids-pi setup to make one.")
+    r = subprocess.run(["bash", os.path.join(src, "install-sensor.sh"), "--env", env, "--update"])
+    sys.exit(r.returncode)
+
+
+# ------------------------------------------------------------------ uninstall
+
+UNITS = ["ids-console.service", "ids-decoy.service", "pcap-ring.service", "capture-nic.service", "zeek.service",
+         "suricata.service", "suricata-update.timer", "pcap-prune.timer", "ids-intel-update.timer", "ids-analyze.timer",
+         "ids-report.timer", "ids-watchdog.timer", "ids-evidence.timer", "ids-notify.timer", "ids-unifi-sync.timer",
+         "ids-ha-push.timer", "ids-backup.timer"]
+
+
+def cmd_uninstall(a):
+    need_root()
+    what = "IDS-Pi and ALL its data (captures, evidence, settings)" if a.purge else "IDS-Pi (data and settings stay)"
+    print(f"This removes {what}. Suricata and Zeek stay installed as packages.")
+    if not a.yes and ask("Type uninstall to go ahead") != "uninstall":
+        print("Nothing changed.")
+        return
+    run(["systemctl", "disable", "--now", *UNITS], timeout=180)
+    sysd = "/etc/systemd/system"
+    for name in os.listdir(sysd):
+        if name.startswith(("ids-", "pcap-ring", "pcap-prune")) or name in ("capture-nic.service", "zeek.service",
+                                                                         "suricata-update.service", "suricata-update.timer"):
+            p = os.path.join(sysd, name)
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    for p in ("/usr/local/sbin/ids-analyze.py", "/usr/local/sbin/ids-notify.py", "/usr/local/sbin/ids-evidence.py",
+              "/usr/local/sbin/ids-decoy.py", "/usr/local/sbin/ids-watchdog.py", "/usr/local/sbin/ids-unifi-sync.py",
+              "/usr/local/sbin/ids-intel-update.py", "/usr/local/sbin/ids-ha-push.py", "/usr/local/sbin/ids-backup.sh",
+              "/usr/local/sbin/pcap-prune.sh", "/usr/local/sbin/ids-notify-setup", "/usr/local/sbin/tune-suricata.py",
+              "/usr/local/bin/ids-console", "/usr/local/sbin/ids-pi", "/usr/local/bin/ids-pi", "/etc/cron.d/zeek",
+              "/etc/apt/apt.conf.d/50unattended-upgrades-ids"):
+        if os.path.lexists(p):
+            os.remove(p)
+    for d in ("/opt/ids-console", "/usr/local/lib/ids-pi"):
+        shutil.rmtree(d, ignore_errors=True)
+    run(["systemctl", "daemon-reload"])
+    if a.purge:
+        for d in ("/etc/ids", "/var/lib/ids-analyze", "/var/lib/ids-console", "/var/lib/ids-intel", "/var/lib/ids-unifi",
+                  "/var/lib/ids-evidence", "/var/lib/ids-decoy", "/srv/pcap", "/srv/evidence", "/var/log/suricata/pcap",
+                  SRC_HOME):
+            shutil.rmtree(d, ignore_errors=True)
+        for user in ("idsweb", "idsdecoy"):
+            run(["userdel", user])
+        run(["groupdel", "ids"])
+    print(f"""Removed. Left for you to decide:
+  - the packages: sudo apt purge suricata suricata-update 'zeek-lts*' (and sudo rm -rf /opt/zeek)
+  - the capture port gets an address again with: sudo nmcli con mod <its connection> ipv4.method auto ipv6.method auto
+  - the host name: sudo hostnamectl set-hostname <name>""" + ("" if a.purge else
+          "\n  - your data and settings: /etc/ids, /var/lib/ids-*, /srv/pcap, /srv/evidence (sudo ids-pi uninstall --purge)"))
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    ap = argparse.ArgumentParser(prog="ids-pi", description="Set up, check, update and remove an IDS-Pi sensor.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=f"Docs: {ids_site.DOCS}")
+    sub = ap.add_subparsers(dest="cmd", metavar="command")
+    s = sub.add_parser("setup", help="guided setup (checks the Pi, finds your networks, installs)")
+    s.add_argument("--yes", action="store_true", help="take every default (no questions)")
+    s.add_argument("--listen", type=int, default=60, metavar="SECONDS", help="how long to listen on the mirror (0 = don't)")
+    s.add_argument("--env", default=ids_site.ENV_PATH, help="where to save the settings")
+    s.add_argument("--no-install", action="store_true", help="save the settings only")
+    s.add_argument("--force", action="store_true", help="carry on past failed checks")
+    d = sub.add_parser("doctor", help="check everything and say how to fix it")
+    d.add_argument("--sample", type=int, default=8, metavar="SECONDS", help="listen on the mirror this long (0 = don't)")
+    sub.add_parser("status", help="a short summary")
+    u = sub.add_parser("update", help="install the latest release")
+    u.add_argument("--check", action="store_true", help="only say whether there is one")
+    u.add_argument("--force", action="store_true", help="reinstall even when up to date")
+    u.add_argument("--yes", action="store_true")
+    sub.add_parser("passwd", help="set the console password")
+    sub.add_parser("alerts", help="set up phone alerts (ntfy)")
+    x = sub.add_parser("uninstall", help="remove IDS-Pi")
+    x.add_argument("--purge", action="store_true", help="also delete captures, evidence and settings")
+    x.add_argument("--yes", action="store_true")
+    sub.add_parser("version", help="print the version")
+    a = ap.parse_args()
+    global AUTO
+    AUTO = getattr(a, "yes", False)
+    try:
+        if a.cmd == "setup":
+            return cmd_setup(a)
+        if a.cmd == "doctor":
+            return cmd_doctor(a)
+        if a.cmd == "status":
+            return cmd_status(a)
+        if a.cmd == "update":
+            return cmd_update(a)
+        if a.cmd == "passwd":
+            need_root()
+            os.execv("/usr/local/bin/ids-console", ["ids-console", "passwd"])
+        if a.cmd == "alerts":
+            need_root()
+            os.execv("/usr/local/sbin/ids-notify-setup", ["ids-notify-setup"])
+        if a.cmd == "uninstall":
+            return cmd_uninstall(a)
+        if a.cmd == "version":
+            print(ids_site.VERSION)
+            return 0
+        ap.print_help()
+        return 0
+    except KeyboardInterrupt:
+        print("\nStopped. Run the same command again to carry on: every step is safe to repeat.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

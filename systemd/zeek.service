@@ -1,0 +1,14 @@
+[Unit]
+Description=Zeek network monitor (zeekctl: a small cluster or one standalone process)
+After=network-online.target capture-nic.service
+Wants=network-online.target capture-nic.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/zeek/bin/zeekctl deploy
+ExecStop=/opt/zeek/bin/zeekctl stop
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

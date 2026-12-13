@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>IDS-Pi social card</title>
+<!-- Rendered to site/images/social-preview.png (1280 x 640) by tools/screenshots.py, beside the demo's overview. -->
+<style>
+  html, body { margin: 0; width: 1280px; height: 640px; overflow: hidden; }
+  body { background: radial-gradient(1200px 700px at 0% 0%, #16233a 0%, #0d1117 60%); color: #e6edf3;
+         font-family: "Segoe UI", system-ui, -apple-system, sans-serif; display: flex; }
+  .left { width: 520px; padding: 72px 0 0 72px; box-sizing: border-box; }
+  .logo { width: 72px; height: 72px; }
+  h1 { font-size: 76px; margin: 22px 0 10px; letter-spacing: -1.5px; }
+  p { font-size: 29px; line-height: 1.35; color: #b5c0cd; margin: 0 0 30px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; }
+  .chips span { font-size: 19px; padding: 7px 14px; border-radius: 999px; border: 1px solid #2c3a4f; color: #9fb3c8; }
+  .shot { position: absolute; left: 560px; top: 70px; width: 900px; border-radius: 14px; border: 1px solid #2c3a4f;
+          box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+</style>
+</head>
+<body>
+  <div class="left">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x=".5" y=".5" width="31" height="31" rx="7" fill="#0d1117" stroke="#2c3a4f"/><path d="M4 17h5l3-8 5 15 3-9h8" fill="none" stroke="#4f9dff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1>IDS-Pi</h1>
+    <p>A home-network intrusion detection system on one Raspberry Pi&nbsp;5.</p>
+    <div class="chips"><span>Suricata + Zeek</span><span>every packet kept</span><span>learns each device</span><span>phone alerts</span></div>
+  </div>
+  <img class="shot" src="_overview.png" alt="">
+</body>
+</html>

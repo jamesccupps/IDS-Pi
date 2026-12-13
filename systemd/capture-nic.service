@@ -1,0 +1,17 @@
+[Unit]
+Description=Prepare the capture port as receive-only (it gets the switch mirror)
+After=NetworkManager.service
+Before=suricata.service zeek.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# No IPv6 autoconfig, no ARP: the Pi must never speak on the mirror link.
+ExecStart=-/usr/sbin/sysctl -q -w net.ipv6.conf.eth0.disable_ipv6=1
+ExecStart=/usr/sbin/ip link set eth0 arp off promisc on up
+# Hand the capture tools real packets, not ones merged by the NIC or driver.
+ExecStart=-/usr/sbin/ethtool -K eth0 gro off lro off tso off gso off
+ExecStart=-/usr/sbin/ethtool -K eth0 rxvlan off
+
+[Install]
+WantedBy=multi-user.target

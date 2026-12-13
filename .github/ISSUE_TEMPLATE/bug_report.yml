@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in IDS-Pi doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! **Please don't paste your network's real details** (public IP address, device names you'd rather keep private, alert payloads): replace them with placeholders. `sudo ids-pi doctor` output is safe to share once you've looked it over.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen, if you know
+      placeholder: |
+        1. Run sudo ids-pi setup
+        2. Answer ... at "Your networks"
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: IDS-Pi version
+      description: "`ids-pi version` on the Pi, or the bottom of the console's sidebar"
+      placeholder: "0.9.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Raspberry Pi OS
+      options:
+        - Raspberry Pi OS Lite 64-bit, Debian 13 (trixie)
+        - Raspberry Pi OS Lite 64-bit, Debian 12 (bookworm)
+        - Something else (say below)
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Hardware
+      options:
+        - Raspberry Pi 5, 8 GB
+        - Raspberry Pi 5, 4 GB
+        - Something else (say below)
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `sudo ids-pi doctor`
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Your switch's make and model if it's about the mirror port; `journalctl -u <service> -n 50` for a service that won't run.

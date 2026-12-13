@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to IDS-Pi. Versions follow [semantic versioning](https://semver.org).
+
+## [Unreleased]
+
+## [0.9.0] — first public release
+
+The first public version.
+
+### Added
+- **Guided setup**: one line on the Pi (`curl ... get.sh | sudo bash`) or `sudo ids-pi setup`. It checks the Pi,
+  finds your networks, routers and VLANs by listening on the mirror port for a minute, sizes the packet stores to
+  the disk, asks about the optional parts, installs, and sets the console password.
+- **`ids-pi` command**: `setup`, `doctor` (every check, with the fix), `status`, `update`, `passwd`, `alerts`,
+  `uninstall`.
+- **One settings file**, `/etc/ids/site.json`, written from `site.env`, which every program reads.
+- **Phone alerts through ntfy** (ntfy.sh, self-hosted, or any server that accepts ntfy's JSON format), with quiet
+  hours, sequence-id clearing and optional action buttons.
+- **Console**: a Help page, a getting-started checklist on new sensors, the version and a new-release note, and a
+  **demo mode** with made-up data (`python3 console/app.py demo`).
+- **Debian 13 (trixie)** support alongside Debian 12 (bookworm).
+- **Tests**: synthetic Zeek, Suricata, UniFi and mirror-port data through the real code; CI on Linux and Windows.
+- Docs: getting started, the mirror port per switch brand, every setting, the console page by page, phone alerts,
+  troubleshooting and FAQ, updating and uninstalling, design notes.
+
+### Detection (from the private version)
+- Suricata (ET Open, abuse.ch, Stamus) and Zeek (JA4, scans, long connections, threat intel, malicious domains).
+- Hourly behaviour checks and a per-device learning model (robust baseline + Isolation Forest).
+- Three packet stores: every packet, the start of every connection, and each detection's evidence for 90 days.
+- A decoy service, a watchdog for the sensor itself, retro-hunting of new indicators, newly registered domains.
+- Optional: UniFi (names, blocks checked against the capture, block rules), Home Assistant, Tailscale, Explain with
+  Claude or a local model.
+
+### Known limits
+- The installer has not yet been run end to end on a fresh Pi.

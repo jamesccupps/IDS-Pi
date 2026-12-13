@@ -1,0 +1,24 @@
+[Unit]
+Description=ids-pi web console (HTTPS with a password; loopback port for its own tools and Tailscale Serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=idsweb
+Group=idsweb
+SupplementaryGroups=ids
+ExecStart=/opt/ids-console/venv/bin/python /opt/ids-console/app.py
+Restart=always
+RestartSec=5
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ids-console
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

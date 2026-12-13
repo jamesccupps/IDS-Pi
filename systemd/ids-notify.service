@@ -1,0 +1,9 @@
+[Unit]
+Description=Send what needs a look to your phone through ntfy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=5
+ExecStart=/usr/local/sbin/ids-notify.py

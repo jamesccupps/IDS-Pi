@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDS-Pi: home network intrusion detection on a Raspberry Pi</title>
+<meta name="description" content="Free, open source intrusion detection for your home network on one Raspberry Pi 5: Suricata, Zeek, every packet kept, a learning model and phone alerts.">
+<meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jamesccupps.github.io/IDS-Pi/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="James Cupps">
+<meta property="og:title" content="IDS-Pi: home network intrusion detection on a Raspberry Pi">
+<meta property="og:description" content="Free and open source. Plug a Raspberry Pi 5 into a mirror port: it watches every connection, keeps the packets, learns each device and tells you in plain words what needs a look.">
+<meta property="og:url" content="https://jamesccupps.github.io/IDS-Pi/">
+<meta property="og:image" content="https://jamesccupps.github.io/IDS-Pi/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="IDS-Pi: a home-network intrusion detection system on one Raspberry Pi 5. Beside its console's overview page">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M4 17h5l3-8 5 15 3-9h8' fill='none' stroke='%234f9dff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<meta name="color-scheme" content="light dark">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "IDS-Pi",
+  "description": "A home-network intrusion detection system on one Raspberry Pi 5: Suricata signatures, Zeek connection logs, full packet capture, behaviour checks, a per-device learning model, an evidence store, a web console and phone alerts.",
+  "url": "https://jamesccupps.github.io/IDS-Pi/",
+  "codeRepository": "https://github.com/jamesccupps/IDS-Pi",
+  "downloadUrl": "https://github.com/jamesccupps/IDS-Pi/releases/latest",
+  "applicationCategory": "SecurityApplication",
+  "operatingSystem": "Raspberry Pi OS (64-bit)",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "author": {"@type": "Person", "name": "James Cupps", "url": "https://jamesccupps.github.io/"}
+}
+</script>
+<style>
+:root { --bg: #f6f8fb; --card: #ffffff; --text: #18202b; --dim: #56606e; --line: #dde3ea; --accent: #1f62c9;
+        --accent-text: #ffffff; --code: #eef2f7; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.07); }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0d1117; --card: #151b23; --text: #e6edf3; --dim: #9aa6b4; --line: #263040; --accent: #6aaeff;
+          --accent-text: #0d1117; --code: #1b2330; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; }
+a { color: var(--accent); }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+header.hero { padding: 64px 0 28px; text-align: center; }
+.logo { width: 60px; height: 60px; }
+h1 { font-size: 46px; line-height: 1.15; margin: 14px 0 10px; letter-spacing: -.5px; }
+.tagline { font-size: 20px; color: var(--dim); max-width: 780px; margin: 0 auto 26px; }
+.btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 12px 22px; border-radius: 10px; background: var(--accent); color: var(--accent-text);
+       text-decoration: none; font-weight: 600; }
+.btn small { font-weight: 400; opacity: .8; margin-left: 6px; }
+.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+.meta { color: var(--dim); font-size: 14px; margin-top: 12px; }
+.shot { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); }
+.caption { color: var(--dim); font-size: 14px; text-align: center; margin: 8px 0 0; }
+section { padding: 44px 0 8px; }
+h2 { font-size: 28px; margin: 0 0 18px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+.card h3 { margin: 0 0 6px; font-size: 17px; }
+.card p { margin: 0; color: var(--dim); font-size: 15px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 22px; }
+.gallery figure { margin: 0; }
+.gallery figcaption { color: var(--dim); font-size: 14px; margin-top: 8px; }
+ol li, ul li { margin: 6px 0; }
+code { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 14px; }
+.cmd { display: flex; align-items: center; gap: 12px; background: var(--code); border: 1px solid var(--line); border-radius: 10px;
+       padding: 14px 16px; margin: 0 0 22px; }
+.cmd code { background: none; border: 0; padding: 0; font-size: 15px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cmd button { flex-shrink: 0; font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line);
+              background: var(--card); color: var(--text); cursor: pointer; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: center; }
+@media (max-width: 520px) { h1 { font-size: 36px; } .gallery { grid-template-columns: 1fr; } }
+
+  /* More tools from James Cupps */
+  .jc-more-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .jc-more-grid a { display: block; text-decoration: none; background: var(--panel, var(--card, transparent)); border: 1px solid var(--line, rgba(127,127,127,.3));
+                    border-radius: 10px; padding: 14px 16px; color: var(--text, inherit); }
+  .jc-more-grid a:hover { border-color: var(--accent, currentColor); }
+  .jc-more-grid b { display: block; color: var(--accent, inherit); }
+  .jc-more-grid span { color: var(--muted, inherit); font-size: 14px; }
+</style>
+</head>
+<body>
+<header class="hero wrap">
+  <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x=".5" y=".5" width="31" height="31" rx="7" fill="#0d1117" stroke="#2c3a4f"/><path d="M4 17h5l3-8 5 15 3-9h8" fill="none" stroke="#4f9dff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <h1>IDS-Pi</h1>
+  <p class="tagline">A home-network intrusion detection system on one Raspberry Pi 5. It watches every connection, keeps the packets, learns what each device normally does, and tells you <em>in plain words</em> what needs a look.</p>
+  <div class="btns">
+    <a class="btn" href="#install">Install <small id="ver"></small></a>
+    <a class="btn ghost" href="https://github.com/jamesccupps/IDS-Pi">Source on GitHub</a>
+  </div>
+  <p class="meta">Free and open source (MIT) · Raspberry Pi 5 with Raspberry Pi OS (64-bit) · everything stays on your network</p>
+</header>
+
+<main class="wrap">
+  <img class="shot" src="images/overview.png" alt="The console's overview: sensor health tiles, live traffic on the mirror, totals, traffic by hour, and the items that need attention" width="1500" height="960">
+  <p class="caption">The console's overview. The pictures on this page come from its demo mode: made-up devices and addresses.</p>
+
+  <section>
+    <h2>A whole security monitor, in one small box</h2>
+    <p>Plug the Pi into a switch port that mirrors your router's uplink. It never sends anything there, so nothing on your network knows it's watching.</p>
+    <div class="grid">
+      <div class="card"><h3>Known threats</h3><p>Suricata checks every packet against about 65,000 signatures from Emerging Threats, abuse.ch and Stamus, and shows the rule and the packet behind every alert.</p></div>
+      <div class="card"><h3>Every connection, logged</h3><p>Zeek records every connection, DNS lookup and TLS handshake, checked against threat lists and a malicious-domain list as it happens. Search 14 days of it in seconds.</p></div>
+      <div class="card"><h3>What signatures miss</h3><p>New devices, scans, big uploads, check-ins on a timer, smart-home gadgets reaching into your LAN, newly registered domains, and a decoy that catches anything probing your network.</p></div>
+      <div class="card"><h3>It learns each device</h3><p>Every device is compared with its own normal for that time of day: "uploaded 1.8 GB (usually ~20 MB around this time)".</p></div>
+      <div class="card"><h3>The packets, kept</h3><p>Every packet for a few days, the start of every connection for weeks, and each detection's own packets for 90 days, ready for Wireshark.</p></div>
+      <div class="card"><h3>Made for people, not analysts</h3><p>What needs attention comes first, in plain words. Acknowledge, snooze or mark anything as normal, and it won't bother you again. Phone alerts through ntfy, quiet at night.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>See what happened</h2>
+    <div class="gallery">
+      <figure><img width="1500" height="600" class="shot" src="images/alerts.png" alt="Alerts grouped by rule, each rated High, Medium, Low or Info, with acknowledge, snooze and mute buttons" loading="lazy"><figcaption><b>Alerts</b>, grouped by rule and rated by how much each matters. <b>Why?</b> shows the rule and the packet.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/device.png" alt="One device's page: its addresses, traffic by hour and destinations, with tabs for DNS, apps, behaviour and more" loading="lazy"><figcaption><b>Every device's story</b>: where it talks, its apps, DNS, software, and how the learning model sees it.</figcaption></figure>
+      <figure><img width="1500" height="860" class="shot" src="images/findings.png" alt="The findings: a device touching the decoy, an unusual upload, a new device, check-ins to a bare address" loading="lazy"><figcaption><b>Findings</b> from the behaviour checks and the learning model.</figcaption></figure>
+      <figure><img width="1500" height="560" class="shot" src="images/evidence.png" alt="The evidence store: each detection's saved packets with download and keep buttons" loading="lazy"><figcaption><b>Evidence</b>: each detection's packets, saved for 90 days.</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <div class="cmd"><code id="one">curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | sudo bash</code><button type="button" id="copy">Copy</button></div>
+    <div class="two">
+      <div>
+        <ol>
+          <li>Flash <b>Raspberry Pi OS Lite (64-bit)</b> with <a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a>, with your Wi-Fi and SSH turned on.</li>
+          <li>SSH in and run the command above. The guided setup checks the Pi, <b>finds your networks by listening on the mirror port</b>, asks about the extras, installs (20 to 30 minutes) and sets the console password.</li>
+          <li>Mirror your router's uplink port to the Pi's port (<a href="https://github.com/jamesccupps/IDS-Pi/blob/main/docs/mirror-port.md">how, for UniFi, TP-Link and Netgear</a>).</li>
+          <li>Open <code>https://&lt;the Pi&gt;:8443</code>.</li>
+        </ol>
+        <p><a href="https://github.com/jamesccupps/IDS-Pi/blob/main/docs/getting-started.md">Getting started</a> walks through every step with what you'll see. Afterwards, <code>sudo ids-pi doctor</code> checks everything and says how to fix what isn't right.</p>
+      </div>
+      <div class="card">
+        <h3>What you need</h3>
+        <ul>
+          <li>A <b>Raspberry Pi 5 with 8 GB</b>, its power supply and the active cooler</li>
+          <li>An <b>NVMe SSD</b> (256 GB or more) on an M.2 HAT. A microSD card works for trying it out.</li>
+          <li>A <b>switch that can mirror a port</b> (managed, "smart" or "Plus")</li>
+          <li><b>Wi-Fi</b> for the Pi itself: its Ethernet port only listens</li>
+        </ul>
+        <p>No Pi yet? Run the console's demo on any computer: <code>python3 console/app.py demo</code></p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What it sees, and what it can't</h2>
+    <div class="two">
+      <div class="card"><h3>It sees</h3><p>Every device's internet traffic, with each device's own address (before your router's NAT), and traffic between your networks and VLANs. Server names in DNS and TLS, software versions, how much went where and when.</p></div>
+      <div class="card"><h3>It can't see</h3><p>Two devices on the same network and the same switch talking to each other (that never reaches the uplink), or inside encrypted connections. It detects and tells you; blocking stays with your router.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Your network's data stays yours</h2>
+    <ul>
+      <li>Captures, logs and findings stay on the Pi. It downloads rules and threat lists, and asks GitHub once a day for the newest release number (you can turn that off).</li>
+      <li>Phone alerts go to the ntfy server you choose. Explain, if you turn it on, sends an alert's details to Anthropic or to your own local model.</li>
+      <li>The console has a password and HTTPS, or Tailscale identity. Keys are stored on the Pi, readable only by root or the console.</li>
+      <li>Optional extras: UniFi (device names, and your block rules checked against the capture), Home Assistant and Tailscale.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="jc-more">
+    <h2 id="jc-more">More tools from James Cupps</h2>
+    <div class="jc-more-grid">
+      <a href="https://jamesccupps.github.io/PingerPlot/"><b>PingerPlot</b><span>Continuous traceroute: where on the path it goes wrong</span></a>
+      <a href="https://jamesccupps.github.io/HVAC-Network-Scanner/"><b>HVAC Network Scanner</b><span>Finds and identifies building-automation devices</span></a>
+      <a href="https://jamesccupps.github.io/HW-Blackbox/"><b>HW Blackbox</b><span>A hardware monitor and black box for Windows</span></a>
+      <a href="https://jamesccupps.github.io/Slate/"><b>Slate</b><span>A text editor for files of any size</span></a>
+      <a href="https://jamesccupps.github.io/"><b>Everything else</b><span>Every project, on one page</span></a>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  IDS-Pi is MIT licensed, made by <a href="https://jamesccupps.github.io/">James Cupps</a> · <a href="https://github.com/jamesccupps/IDS-Pi">GitHub</a> ·
+  <a href="https://github.com/jamesccupps/IDS-Pi/tree/main/docs">Docs</a> ·
+  <a href="https://github.com/jamesccupps/IDS-Pi/releases">Releases</a> ·
+  <a href="https://github.com/jamesccupps/IDS-Pi/issues">Report a problem</a>
+</footer>
+
+<script>
+fetch("https://api.github.com/repos/jamesccupps/IDS-Pi/releases/latest")
+  .then(function (r) { return r.ok ? r.json() : null; })
+  .then(function (d) { if (d && d.tag_name) document.getElementById("ver").textContent = d.tag_name; })
+  .catch(function () {});
+document.getElementById("copy").addEventListener("click", function () {
+  var b = this;
+  navigator.clipboard.writeText(document.getElementById("one").textContent).then(function () {
+    b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500);
+  });
+});
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f6ece1ad4b974c3dab36135a09e60ca4"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

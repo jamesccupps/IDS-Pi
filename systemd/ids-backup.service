@@ -1,0 +1,8 @@
+[Unit]
+Description=ids-pi nightly backup to a second drive
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/ids-backup.sh

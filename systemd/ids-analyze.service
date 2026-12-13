@@ -1,0 +1,8 @@
+[Unit]
+Description=Behaviour analysis of the last completed hours of Zeek logs
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/ids-analyze.py

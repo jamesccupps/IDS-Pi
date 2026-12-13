@@ -1,0 +1,17 @@
+[Unit]
+Description=Full packet capture of the mirror port (10-minute files in /srv/pcap)
+After=capture-nic.service
+Wants=capture-nic.service
+
+[Service]
+ExecStartPre=/bin/mkdir -p /srv/pcap
+# Whole packets (-s 0), 128 MB kernel buffer, a new file every 600 s, named by start time (local time).
+ExecStart=/usr/bin/tcpdump -i eth0 -n -s 0 -B 131072 -G 600 -Z root -w /srv/pcap/mirror-%%Y%%m%%d-%%H%%M%%S.pcap
+Restart=always
+RestartSec=5
+Nice=-2
+IOSchedulingClass=best-effort
+IOSchedulingPriority=2
+
+[Install]
+WantedBy=multi-user.target

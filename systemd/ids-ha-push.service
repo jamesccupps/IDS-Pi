@@ -1,0 +1,8 @@
+[Unit]
+Description=Post the IDS status to Home Assistant
+After=network-online.target ids-console.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/ids-ha-push.py

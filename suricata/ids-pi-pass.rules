@@ -1,0 +1,8 @@
+# ids-pi: heavy encrypted UDP that the long-term packet store (pcap-log, honor-pass-rules) shouldn't fill up with.
+# A pass rule also ends inspection of that flow: these are all encrypted end to end, so nothing is lost there.
+# Tailscale's WireGuard tunnels (direct connections use 41641 on the device's side).
+pass udp $HOME_NET 41641 -> $EXTERNAL_NET any (msg:"ids-pi pass: Tailscale WireGuard"; sid:9900001; rev:1;)
+pass udp $EXTERNAL_NET any -> $HOME_NET 41641 (msg:"ids-pi pass: Tailscale WireGuard"; sid:9900002; rev:1;)
+# Video over QUIC (YouTube and Google Video's CDN), recognised by the QUIC handshake's server name.
+pass quic $HOME_NET any -> $EXTERNAL_NET 443 (msg:"ids-pi pass: QUIC video"; quic.sni; content:"googlevideo.com"; endswith; sid:9900003; rev:1;)
+pass quic $HOME_NET any -> $EXTERNAL_NET 443 (msg:"ids-pi pass: QUIC video"; quic.sni; content:"youtube.com"; endswith; sid:9900004; rev:1;)

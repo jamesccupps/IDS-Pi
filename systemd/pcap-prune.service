@@ -1,0 +1,7 @@
+[Unit]
+Description=Trim the full packet capture to its disk budget
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/pcap-prune.sh

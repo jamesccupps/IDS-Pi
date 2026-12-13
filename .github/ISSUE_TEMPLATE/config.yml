@@ -1,0 +1,9 @@
+# Blank issues stay allowed. Security problems go through private reporting, not an issue (see SECURITY.md).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/jamesccupps/IDS-Pi/security/advisories/new
+    about: Anything that could let someone into the sensor, its console or its captures. Only the maintainer sees it.
+  - name: Questions and setup help
+    url: https://github.com/jamesccupps/IDS-Pi/blob/main/docs/troubleshooting.md
+    about: Most setup problems are answered in Troubleshooting and FAQ. `sudo ids-pi doctor` names the rest.

@@ -1,0 +1,7 @@
+#!/bin/sh
+# ids-console helper: `sudo ids-console passwd` sets the password for the home-network login.
+case "$1" in
+  passwd) exec sudo -u idsweb /opt/ids-console/venv/bin/python /opt/ids-console/app.py passwd ;;
+  restart) exec systemctl restart ids-console ;;
+  *) echo "usage: sudo ids-console passwd | restart"; exit 1 ;;
+esac

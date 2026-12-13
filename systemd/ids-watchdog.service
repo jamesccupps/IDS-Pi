@@ -1,0 +1,7 @@
+[Unit]
+Description=Check that the IDS can still see (link, traffic, engines, drops, disk, power)
+
+[Service]
+Type=oneshot
+Nice=5
+ExecStart=/usr/local/sbin/ids-watchdog.py

@@ -1,0 +1,31 @@
+name: Idea or feature request
+description: Something IDS-Pi could do, or do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        IDS-Pi watches a home network from one small box and tells you, in plain words, what needs a look. Ideas that catch more, alert less wrongly, or make setup easier are the most welcome.
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like it to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help with?
+      description: What you were trying to find out or catch, and what you do today instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part
+      multiple: true
+      options:
+        - Setup and install
+        - Detections and alerts
+        - The console
+        - Phone alerts
+        - Integrations (UniFi, Home Assistant, Tailscale, Explain)
+        - Something else

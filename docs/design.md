@@ -1,0 +1,124 @@
+# Design notes
+
+Why ids-pi is built the way it is, and what real traffic taught it. The README covers using it.
+
+## One link, seen twice
+
+The sensor watches the router's uplink to the main switch. Traffic between two of your VLANs crosses that link
+twice (into the router, back out), so the capture holds two copies with different VLAN tags. Zeek
+(`vlan_fivetuple`) and Suricata keep them apart as separate flows. The totals leave out the router's routed copy:
+a MAC that sends for more than four internal addresses in an hour, or that sends from a gateway address, is the
+router, not a device.
+
+## Two engines, one store of record
+
+Suricata does signatures. Zeek does everything else: connections, DNS, TLS, HTTP, DHCP, software versions,
+intel matches, notices. Suricata's EVE log is cut to alerts, anomalies and stats (`tune-suricata.py`); its other
+event types repeat Zeek's logs and cost ~450 MB a day. The console follows both engines' logs into one SQLite
+database (14 days), and pages read only that, which keeps them fast on a Pi.
+
+Alerts are ranked by Emerging Threats' own `signature_severity` metadata (Critical / Major / Minor /
+Informational). Suricata's classtype priority rates every "policy violation" as severity 1, which is too loud to
+alert on.
+
+## Three packet stores
+
+- **Every packet** (tcpdump, 10-minute files): a few days on a 256 GB SSD. One large download can cut this to
+  hours.
+- **The start of every connection** (Suricata pcap-log, `conditional: all`, stream depth 1 MB, TLS bypassed after
+  the handshake, `midstream: true` so connections already open are cut too, pass rules for Tailscale WireGuard and
+  QUIC video): about 4–5 GB a day, so a few weeks in 80 GB.
+- **Evidence**: each detection's packets, cut and kept on their own for 90 days (README).
+
+A "Packets" download tries them in that order and uses the first one with packets for that time.
+
+## Behaviour checks (hourly)
+
+Each completed hour of Zeek logs is checked for:
+
+- **new devices** (after the first 24 hours);
+- **IoT or guest devices connecting into your other networks**. The IoT and guest roles, and the pairs your
+  firewall allows on purpose, come from `site.env`;
+- **inbound connections from the internet that were answered**. Behind NAT with no port forwards this shouldn't
+  happen, so it's rated high. Zeek must have seen it start with the outside's SYN. When Zeek joins a long
+  connection mid-stream (after a restart, say), it can't tell which end started it, and replies from call-relay
+  (STUN/TURN) ports are answers to your own devices' calls. Both used to look like inbound connections;
+- **internal scanning** (failed attempts to 25+ hosts, or 60+ ports on one host). Tailscale's path probes to its
+  peers' advertised LAN addresses don't count;
+- **one device uploading 500+ MB to one place in an hour**, except known uploads listed in `expected_uploads`;
+- **NXDOMAIN storms** (malware generating domain names) and **long encoded DNS names** (tunnelling). Zones
+  where "no such name" is the normal answer, such as Team Cymru's malware-hash lookups, which Zeek itself makes,
+  are left out;
+- **IoT devices reaching new domains or countries** (after 72 hours);
+- **newly registered domains** (WhoisDS, last 14 days) that a device actually connected to;
+- **new TLS software** on a device (a JA4 fingerprint it never used, after 3 days of history): medium on IoT, a
+  note elsewhere;
+- threat-intel hits and Zeek notices.
+
+Daily, **check-ins on a steady timer** to uncommon destinations are listed. A bare IP checked by only one device
+with a regularity of 0.95 or more becomes a finding. Before calling a destination bare, it's named: its own
+TLS/HTTP name, a name seen for that address in the last 24 hours, NTP, a Tailscale relay, or a Tailscale peer.
+
+## The learning model
+
+Each device gets an hourly profile of 11 numbers: upload, download, connections, internet destinations,
+ports, countries, local devices reached, failed attempts, DNS lookups, NXDOMAINs, and new destinations.
+
+Two views per device:
+
+- a robust baseline: median and MAD of log values, per 4-hour part of the day once there are 6 such hours;
+- a scikit-learn Isolation Forest trained on the device's earlier hours plus time of day.
+
+An hour is flagged when a number has z ≥ 4, is above an absolute floor (e.g. 20 MB uploaded), and is at least 3×
+its usual value, **and** the forest agrees the hour is rarer than 99% of the device's history (or two numbers
+are off). Baselines start after 36 active hours, the forest after 72; 28 days are kept. Without scikit-learn the
+baseline works alone. `tests/test_analyze.py` checks it on synthetic hours.
+
+## Alerts you can trust
+
+The first weeks on a real network were mostly about false alarms. What changed:
+
+- **Spikes don't page.** Suricata drops and Zeek capture loss alert only when they last for two checks in a row.
+  A single bad interval becomes a note that names the biggest transfer at the time. A service that is reloading
+  counts as running.
+- **A device a firewall rule blocks keeps retrying**, and Zeek's scan detector reads that as an address scan.
+  With UniFi on, the analysis checks each device-blocking rule against the capture every hour. When nothing is
+  answered, the device's address-scan notices become notes and stay off the phone for 24 hours. A blocked device
+  that does get answers is reported as a leaking rule.
+- **"It's normal"** rules (an item key, with `*` for "any device" when the item names a destination) take an item
+  off the list and the phone for good, while still recording it.
+- **Everything UniFi says is checked against the capture**: each block the gateway logs (did anything get through
+  first?), each device's address and network, and devices on the wire that UniFi doesn't know.
+- **Claude triage** (optional): each phone alert can wait up to a couple of minutes for an explanation. Harmless
+  verdicts can then arrive silently or not at all.
+
+## Small hardware, careful defaults
+
+- Suricata: `tpacket-v3`, the `ac-ks` pattern matcher, and the trimmed EVE log took it from about 3.0 to 2.4 GB
+  of memory; a 40,000-slot ring per thread, because LAN-speed bursts across VLANs overflow the default.
+- Zeek: two workers through AF_PACKET fanout (flow hash) with a logger, manager and proxy, about 1 GB in all. One
+  standalone process dropped data during bulk transfers.
+- Long-running connections are logged at 10 minutes, 30 minutes, then hourly (`zeek-long-connections`), so totals
+  include connections that are still open.
+- Jobs run at low CPU and I/O priority; the full capture runs at a higher one.
+
+## Security notes
+
+- **Root where it has to be**: capture (tcpdump, Suricata, Zeek), the analysis, the alerts and the evidence store
+  run as root. The console runs as its own user `idsweb`, with read-only access to the logs and captures (group
+  `ids`) and systemd hardening (`ProtectSystem=strict`, `NoNewPrivileges`, a private `/tmp`). The decoy runs as
+  `idsdecoy` with only the right to bind low ports.
+- **The console's login**: a password (scrypt hash) on HTTPS with a self-signed certificate; sessions are HttpOnly,
+  Secure, SameSite=Strict cookies; POSTs must come from the console's own origin; responses carry a strict
+  Content-Security-Policy and no-framing headers. Don't expose it to the internet: use it on your network or
+  through Tailscale or another VPN.
+- **The loopback port** (127.0.0.1:8099) lets in the sensor's own tools with a random token in
+  `/etc/ids/local-api-token` (root and the console's group can read it). With Tailscale on, it also lets in
+  requests that carry Tailscale Serve's identity header, which any program on the Pi could forge, so don't give
+  untrusted people an account on the sensor.
+- **Secrets** (the ntfy topic and token, the UniFi key, the Home Assistant webhook id, the abuse.ch key) are root-only
+  files in `/etc/ids`; the Claude key is in the console's own folder (mode 600) and never sent back to a browser.
+- **Downloads**: rules and threat lists over HTTPS from their publishers; `get.sh` and `ids-pi update` fetch
+  releases from GitHub over HTTPS.
+- **What it holds**: every packet for days and every connection for weeks, including other people's traffic on
+  your network. Protect the Pi and its backups, and tell the people who use your network.
