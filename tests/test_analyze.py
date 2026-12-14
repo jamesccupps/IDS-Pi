@@ -219,8 +219,10 @@ class TailscaleRelays(unittest.TestCase):
         ida._RELAYS = {}  # the same hour with no relay map: every relay is a new place, the bytes are the same
         c, vec2, dests2 = self.hour()
         self.assertEqual(len(dests2), 41)
-        self.assertAlmostEqual(vec2["dests"], 41 * vec["dests"], delta=0.5)
-        self.assertEqual(vec2["inb"], vec["inb"])  # relay traffic still counts in the totals
+        # (each run scales its hour by how much of it the logs cover, which moves a little with the clock: compare
+        # the two runs relatively)
+        self.assertAlmostEqual(vec2["dests"] / vec["dests"], 41, delta=1)
+        self.assertAlmostEqual(vec2["inb"], vec["inb"], delta=vec["inb"] * 0.01)  # relay traffic still counts
 
     def test_own_netmap_adds_to_the_public_map(self):
         with mock.patch.object(ida, "tailnet_endpoints", return_value=({}, {"192.0.2.201": "Own"})):
