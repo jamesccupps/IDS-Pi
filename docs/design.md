@@ -91,11 +91,21 @@ The first weeks on a real network were mostly about false alarms. What changed:
   first?), each device's address and network, and devices on the wire that UniFi doesn't know.
 - **Claude triage** (optional): each phone alert can wait up to a couple of minutes for an explanation. Harmless
   verdicts can then arrive silently or not at all.
+- **Tailscale's relays aren't "new places"**: every device that runs Tailscale checks all of Tailscale's relay
+  servers now and then (about 90 addresses in over 20 countries). The behaviour model leaves them out of each
+  device's destinations, ports, countries and new places (their traffic still counts), using Tailscale's public
+  relay map, which the daily intel update saves, plus the sensor's own Tailscale when that's on.
 
 ## Small hardware, careful defaults
 
 - Suricata: `tpacket-v3`, the `ac-ks` pattern matcher, and the trimmed EVE log took it from about 3.0 to 2.4 GB
   of memory; a 40,000-slot ring per thread, because LAN-speed bursts across VLANs overflow the default.
+- Suricata stops inspecting a connection after its first 1 MB, and TLS once the handshake is done: about nine
+  packets in ten at home. **Kernel bypass** (`KERNEL_BYPASS=yes`) then drops the rest of those connections in the
+  kernel with an eBPF filter, so Suricata no longer copies and skips each packet. In a 50-second test at 800-850 Mb/s
+  Suricata read about 6,000 packets instead of 2.8 million. Debian's packaged filter can't load with libbpf 1.x, so
+  the installer builds a fixed copy: see [ebpf/README.md](../ebpf/README.md). Zeek and the packet store still see
+  every packet. Suricata's drop rate then counts only the packets it actually reads.
 - Zeek: two workers through AF_PACKET fanout (flow hash) with a logger, manager and proxy, about 1 GB in all. One
   standalone process dropped data during bulk transfers.
 - Long-running connections are logged at 10 minutes, 30 minutes, then hourly (`zeek-long-connections`), so totals

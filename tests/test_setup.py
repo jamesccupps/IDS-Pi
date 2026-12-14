@@ -192,6 +192,42 @@ class Command(unittest.TestCase):
         self.assertFalse(n("v0.9.0", "0.9.0"))
         self.assertFalse(n("0.8.5", "0.9.0"))
 
+    def test_kernel_bypass_row(self):
+        import tempfile
+        from unittest import mock
+        row = self.cli.kernel_bypass_row
+        site = ids_site.Site(ids_site.for_root(tempfile.mkdtemp(prefix="ids-test-"), {}))
+        off = ids_site.Site(ids_site.for_root(tempfile.mkdtemp(prefix="ids-test-"), {"kernel_bypass": False}))
+        self.assertEqual(row(off)[:3], ("info", "Kernel bypass", "off (KERNEL_BYPASS=no)"))
+        with mock.patch.object(self.cli.os.path, "exists", return_value=False):
+            level, _, detail, fix = row(site)
+        self.assertEqual(level, "info")
+        self.assertIn("isn't built", detail)
+        self.assertIn("install-sensor.sh --env", fix)
+        old = ("[1 - Suricata-Main] 2030-01-01 08:00:00 Notice: suricata: This is Suricata version 7.0.10 RELEASE\n"
+               "[2 - W#01-eth0] 2030-01-01 08:00:01 Info: af-packet: Activated eBPF filter on socket\n")
+        logs = {
+            "on": old + old.splitlines()[0] + "\n" + "".join(
+                f"[{i} - W#0{i}-eth0] 2030-01-01 09:00:01 Info: af-packet: Activated eBPF filter on socket\n"
+                for i in (1, 2, 3)),
+            "refused": old + "[1 - Suricata-Main] 2030-01-01 09:00:00 Notice: suricata: This is Suricata version 7.0.10\n"
+                       "[1 - Suricata-Main] 2030-01-01 09:00:01 Warning: ebpf: Unable to load eBPF objects in "
+                       "'/usr/local/lib/suricata/ebpf/bypass_filter.bpf': Operation not supported\n",
+            "pending": "[1 - Suricata-Main] 2030-01-01 09:00:00 Notice: suricata: This is Suricata version 7.0.10\n",
+        }
+        got = {}
+        for name, text in logs.items():
+            path = os.path.join(tempfile.mkdtemp(prefix="ids-test-"), "suricata.log")
+            with open(path, "w") as f:
+                f.write(text)
+            with mock.patch.object(self.cli.os.path, "exists", return_value=True):
+                got[name] = row(site, log_path=path)
+        self.assertEqual(got["on"][:3], ("ok", "Kernel bypass",
+                                         "on: the kernel drops flows Suricata is done with (3 capture thread(s))"))
+        self.assertEqual(got["refused"][0], "warn")  # only the last start counts: the earlier "Activated" doesn't
+        self.assertIn("Unable to load eBPF objects", got["refused"][2])
+        self.assertEqual(got["pending"][:3], ("info", "Kernel bypass", "filter installed; on after Suricata's next restart"))
+
     def test_help_and_version(self):
         import subprocess
         r = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "ids-pi"), "--help"], capture_output=True, text=True)

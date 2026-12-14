@@ -180,6 +180,36 @@ def tailscale_udp(r):
     return r.get("proto") == "udp" and TAILSCALE_PORT in (r.get("id.orig_p"), r.get("id.resp_p"))
 
 
+RELAYS_FILE = SITE.path("intel", "tailscale-relays.json")  # Tailscale's public relay map, saved by ids-intel-update
+_RELAYS = None
+
+
+def tailscale_relays():
+    """{IP: region} of Tailscale's relay servers (DERP). Every device that runs Tailscale measures all of them now
+    and then (a STUN check on UDP 3478 to about 90 servers in over 20 countries), which would otherwise read as
+    "reached 47 places it never used before" in one hour. They are left out of the behaviour model's destination,
+    port, country and new-place counts. From the public relay map ids-intel-update saves each day (so it works when
+    only other devices run Tailscale), plus this sensor's own netmap when Tailscale is on here. Cached for the run."""
+    global _RELAYS
+    if _RELAYS is None:
+        relays = {}
+        try:
+            with open(RELAYS_FILE) as f:
+                relays.update(json.load(f).get("relays") or {})
+        except (OSError, ValueError, AttributeError):
+            pass
+        own = tailnet_endpoints()[1]  # {} unless Tailscale is on here
+        if not own and SITE.on("tailscale"):
+            try:
+                with open(TAILNET_CACHE) as f:
+                    own = json.load(f).get("relays") or {}
+            except (OSError, ValueError, AttributeError):
+                own = {}
+        relays.update(own)
+        _RELAYS = relays
+    return _RELAYS
+
+
 def internet_blocks():
     """{MAC or IP: rule name} for your UniFi rules that cut a device off from the whole internet (source = named
     clients or single IPs, destination = the External zone, any address). Only while ids-unifi-sync keeps the file
@@ -403,6 +433,7 @@ def analyze_hour(c, names, hour, files, geo):
         if is_internal(o or "") and is_public(r.get("id.resp_h", "")):
             ext_dns[(o, r["id.resp_h"])] += 1
 
+    relays = tailscale_relays()
     t_hour = now()
     frun = first_run(c)
     learning_dev = t_hour - frun < LEARN_DEVICES_H * 3600
@@ -494,6 +525,8 @@ def analyze_hour(c, names, hour, files, geo):
         if not why:  # a known backup isn't behaviour to learn from
             fv["out"] += r.get("orig_bytes") or 0
         fv["inb"] += r.get("resp_bytes") or 0
+        if resp in relays:
+            continue  # a Tailscale relay: its bytes count above, but it isn't a place the device chose to go
         fv["dests"].add(dest)
         fv["ports"].add(r["id.resp_p"])
         if r.get("proto") == "tcp" and state in ESTABLISHED and r["id.resp_p"] not in COMMON_PORTS:
@@ -825,7 +858,8 @@ def beacons(c, names, since):
             if ipaddress.ip_address(resp).is_multicast:  # 224.0.0.251 mDNS, 239.255.255.250 SSDP: the LAN, not a server
                 continue
             rows.append((r, uid_host.get(r["uid"]), mac or o, o))
-    tailnet, relays = tailnet_endpoints()
+    tailnet, _ = tailnet_endpoints()
+    relays = tailscale_relays()
     for r, host, dev, o in rows:
         dest = beacon_dest(r, host, ip_names, tailnet, relays)
         if common(host) or common(dest):

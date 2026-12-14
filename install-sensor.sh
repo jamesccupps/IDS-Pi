@@ -101,6 +101,16 @@ install -m 644 suricata/ids-pi-pass.rules /etc/suricata/rules/ids-pi-pass.rules
 install -m 644 suricata/disable.conf /etc/suricata/disable.conf
 install -m 644 suricata/modify.conf /etc/suricata/modify.conf
 install -m 755 bin/tune-suricata.py /usr/local/sbin/tune-suricata.py
+# Kernel bypass (ebpf/README.md): the kernel drops the rest of a flow Suricata is done with, instead of copying every
+# packet into Suricata's ring. Built here because Debian's packaged filter can't load with libbpf 1.x. Optional:
+# if it can't be built, Suricata still skips those flows, after reading them.
+if [ "$(S kernel_bypass)" = true ]; then
+  bash ebpf/build.sh --install || {
+    [ $? = 2 ] || echo "Kernel bypass left off: the filter didn't build (above). Suricata still skips those flows."
+    rm -f /usr/local/lib/suricata/ebpf/bypass_filter.bpf /usr/local/lib/suricata/ebpf/bypass_filter.stamp; }
+else
+  rm -f /usr/local/lib/suricata/ebpf/bypass_filter.bpf /usr/local/lib/suricata/ebpf/bypass_filter.stamp
+fi
 STARTS_MAX_GB=$(S pcap.starts_gb) /usr/local/sbin/tune-suricata.py
 suricata-update update-sources -q || true  # the current list of rule sources (otherwise the bundled, older one)
 for s in abuse.ch/feodotracker abuse.ch/sslbl-blacklist stamus/lateral; do suricata-update enable-source "$s" -q || true; done

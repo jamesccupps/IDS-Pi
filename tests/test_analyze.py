@@ -185,6 +185,51 @@ class TailscaleLabels(unittest.TestCase):
         self.assertEqual(len(findings(c, "scan_hosts")), 1)
 
 
+class TailscaleRelays(unittest.TestCase):
+    """Every Tailscale device checks all of Tailscale's relays now and then (UDP 3478): that isn't "new places"."""
+    RELAYS = {f"203.0.113.{i}": f"Region {i}" for i in range(1, 41)}
+
+    def setUp(self):
+        reset()
+        ida._RELAYS = None
+        self.addCleanup(setattr, ida, "_RELAYS", None)
+
+    def hour(self):
+        h = Hour(self)
+        h.logs["conn"] += [conn(PLUG, ip, 3478, proto="udp", mac=PLUG_MAC, up=100, down=200) for ip in self.RELAYS]
+        h.logs["conn"] += [conn(PLUG, "198.51.100.77", 443, mac=PLUG_MAC)]
+        c = h.run()
+        vec = json.loads(c.execute("SELECT f FROM feat WHERE device=?", (PLUG_MAC,)).fetchone()[0])
+        dests = {r[0] for r in c.execute("SELECT dest FROM dests WHERE device=?", (PLUG_MAC,))}
+        return c, vec, dests
+
+    def test_relays_from_the_public_map_are_left_out(self):
+        os.makedirs(os.path.dirname(ida.RELAYS_FILE), exist_ok=True)
+        with open(ida.RELAYS_FILE, "w") as f:
+            json.dump({"relays": self.RELAYS}, f)
+        self.addCleanup(os.remove, ida.RELAYS_FILE)
+        c, vec, dests = self.hour()
+        self.assertEqual(dests, {"198.51.100.77"})
+        new = findings(c, "iot_new_domains")
+        self.assertEqual(len(new), 1)
+        self.assertIn("reached 1 new domain(s): 198.51.100.77", new[0]["detail"])
+        self.assertEqual(vec["dests"], vec["newd"])
+        self.assertEqual(vec["ports"], vec["dests"])  # 443 only: the relays' 3478 isn't counted either
+        reset()
+        ida._RELAYS = {}  # the same hour with no relay map: every relay is a new place, the bytes are the same
+        c, vec2, dests2 = self.hour()
+        self.assertEqual(len(dests2), 41)
+        self.assertAlmostEqual(vec2["dests"], 41 * vec["dests"], delta=0.5)
+        self.assertEqual(vec2["inb"], vec["inb"])  # relay traffic still counts in the totals
+
+    def test_own_netmap_adds_to_the_public_map(self):
+        with mock.patch.object(ida, "tailnet_endpoints", return_value=({}, {"192.0.2.201": "Own"})):
+            self.assertEqual(ida.tailscale_relays(), {"192.0.2.201": "Own"})
+        ida._RELAYS = None
+        with mock.patch.object(ida, "tailnet_endpoints", return_value=({}, {})):
+            self.assertEqual(ida.tailscale_relays(), {})  # no map, Tailscale off here: nothing
+
+
 class LookupZones(unittest.TestCase):
     def setUp(self):
         reset()

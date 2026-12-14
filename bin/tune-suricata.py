@@ -69,6 +69,26 @@ if not any(re.match(r"^ +ring-size: \d+ +# \[ids-pi\]", lines[k]) for k in range
     ind = re.match(r"^( +)", lines[tp]).group(1)
     lines.insert(tp + 1, f"{ind}ring-size: 40000  # [ids-pi]")
     print("af-packet: ring-size 40000")
+# 2c. kernel bypass: once Suricata is done with a flow (the 1 MB depth, a finished TLS handshake, a pass rule), an
+# eBPF filter drops the rest of its packets in the kernel instead of copying each one into the ring for Suricata to
+# look up and skip (about nine packets in ten at home). Debian's packaged filter can't load with libbpf 1.x; the
+# installer builds ours from ebpf/ (see ebpf/README.md). On only while that file exists, off again when it's gone.
+EBPF = "/usr/local/lib/suricata/ebpf/bypass_filter.bpf"
+nxt = next(i for i in range(af + 2, len(lines)) if re.match(r"^  - interface:", lines[i]))
+ours = [k for k in range(af, nxt) if re.match(r"^ +(bypass: yes|ebpf-filter-file: \S+)  # \[ids-pi\]", lines[k])]
+if os.path.exists(EBPF):
+    if not ours:
+        rs = next(k for k in range(af, nxt) if re.match(r"^ +ring-size: \d+ +# \[ids-pi\]", lines[k]))
+        ind = re.match(r"^( +)", lines[rs]).group(1)
+        lines.insert(rs + 1, f"{ind}bypass: yes  # [ids-pi] flows Suricata is done with are dropped in the kernel (eBPF)")
+        lines.insert(rs + 2, f"{ind}ebpf-filter-file: {EBPF}  # [ids-pi]")
+        print("af-packet: kernel bypass on (eBPF)")
+elif ours:
+    for k in reversed(ours):
+        del lines[k]
+    print("af-packet: kernel bypass off (no filter in", EBPF + ")")
+else:
+    print("af-packet: kernel bypass off (no filter in", EBPF + ")")
 
 # 3. matcher
 for k, l in enumerate(lines):

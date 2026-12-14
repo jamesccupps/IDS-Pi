@@ -155,16 +155,20 @@ The tests run on Linux, macOS and Windows. [CONTRIBUTING.md](CONTRIBUTING.md) ha
 Built on [Suricata](https://suricata.io) (GPL-2.0) and [Zeek](https://zeek.org) (BSD), with the Zeek packages
 [ja4-zeek-scripts](https://github.com/FoxIO-LLC/ja4) (JA4 TLS fingerprints, BSD-3-Clause; the other JA4+ methods
 have their own FoxIO license), [bro-simple-scan](https://github.com/ncsa/bro-simple-scan) and
-[zeek-long-connections](https://github.com/corelight/zeek-long-connections), on Debian and Raspberry Pi OS.
+[zeek-long-connections](https://github.com/corelight/zeek-long-connections), on Debian and Raspberry Pi OS. The
+kernel-bypass filter in [ebpf/](ebpf/) is Suricata's own, with its table declarations updated, and stays under
+Suricata's GPL-2.0.
 
 Rules and data: [Emerging Threats Open](https://rules.emergingthreats.net) rules and compromised-hosts list;
 [abuse.ch](https://abuse.ch) (Feodo Tracker, SSLBL, URLhaus, ThreatFox); [Spamhaus DROP](https://www.spamhaus.org/drop/);
 the [Tor Project](https://www.torproject.org)'s exit list; [OpenPhish](https://openphish.com);
 [hagezi's Threat Intelligence Feed](https://github.com/hagezi/dns-blocklists); [WhoisDS](https://www.whoisds.com)
-newly registered domains; and IP geolocation and network-owner data by [DB-IP](https://db-ip.com) (CC BY 4.0). Each
+newly registered domains; Tailscale's public relay map (so its relays don't count as new places); and IP
+geolocation and network-owner data by [DB-IP](https://db-ip.com) (CC BY 4.0). Each
 source has its own terms. Most are free for personal and non-commercial use; check them before using this anywhere
 else.
 
 ## License
 
-[MIT](LICENSE) © James Cupps
+[MIT](LICENSE) © James Cupps, except `ebpf/bypass_filter.c` and `ebpf/bpf_helpers.h`, which come from Suricata and
+are under the GPL-2.0 (see [ebpf/README.md](ebpf/README.md)).

@@ -32,6 +32,7 @@ DEFAULTS = {
     "sensor_ips": [],          # the sensor's own management address(es): its own traffic is never alerted on
     "capture_iface": "eth0",   # the port plugged into the switch's mirror port
     "zeek_workers": 2,         # Zeek processes sharing the capture port (1 = standalone)
+    "kernel_bypass": True,     # Suricata drops flows it's done with in the kernel (eBPF, built by the installer)
     "ics": False,              # building automation: Zeek's BACnet analyzer (installer only)
     "networks": {},            # name -> CIDR: everything on these counts as "your network"
     "gateways": [],            # the router's address on each network
@@ -264,6 +265,7 @@ def from_env(env):
         "sensor_ips": words("SENSOR_IP"),
         "capture_iface": g("CAPTURE_IFACE", "eth0"),
         "zeek_workers": int(g("ZEEK_WORKERS", "2")),
+        "kernel_bypass": _yes(g("KERNEL_BYPASS", "yes")),
         "ics": _yes(g("ICS", "no")),
         "networks": nets,
         "gateways": words("GATEWAYS"),

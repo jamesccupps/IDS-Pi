@@ -4,7 +4,19 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+- **Kernel bypass for Suricata** (`KERNEL_BYPASS=yes`, on by default): once Suricata is done with a connection, an
+  eBPF filter drops the rest of its packets in the kernel instead of copying each one into Suricata's capture ring.
+  In a 50-second test at 800-850 Mb/s on a Pi 5, Suricata read about 6,000 packets instead of 2.8 million. Debian's
+  packaged filter can't load with libbpf 1.x, so the installer builds a fixed copy (clang for a minute, removed
+  again) and checks it with the kernel's verifier first. `ids-pi doctor` shows whether it's on. Suricata's drop rate
+  now counts only the packets it actually reads. See [ebpf/README.md](ebpf/README.md).
+
 ### Fixed
+- Tailscale's relay servers no longer count as "new places": every device that runs Tailscale checks all of them
+  now and then (about 90 addresses), which read as "reached 47 places it never used before" in one hour. The relay
+  list comes from Tailscale's public map, saved by the daily intel update, so this works whether or not the sensor
+  itself runs Tailscale. The console's Explain names them too.
 - The one-line installer left its download (about 1 MB) in `/opt/ids-pi/download.*` each time it ran.
 - The one-line installer stopped at once when run without a terminal (for example `ssh pi 'curl ... | sudo bash -s -- --yes'`).
 

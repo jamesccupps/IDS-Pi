@@ -44,6 +44,31 @@ def fetch(url, timeout=60, auth=False):
         return r.read().decode("utf-8", "replace")
 
 
+TAILSCALE_RELAYS = os.path.join(STATE, "tailscale-relays.json")
+
+
+def refresh_tailscale_relays():
+    """Tailscale's public relay map (its DERP servers: no login needed). Every device that runs Tailscale checks
+    all of them now and then; ids-analyze leaves them out of each device's "new places" so that check isn't an
+    alert. A failed download keeps the last copy."""
+    j = json.loads(fetch("https://login.tailscale.com/derpmap/default"))
+    relays = {}
+    for reg in (j.get("Regions") or {}).values():
+        for n in reg.get("Nodes") or []:
+            for k in ("IPv4", "IPv6"):
+                ip = public_ip(n.get(k) or "")
+                if ip:
+                    relays[ip] = clean(reg.get("RegionName") or reg.get("RegionCode") or "?")
+    if len(relays) < 10:
+        raise ValueError(f"only {len(relays)} relays in the map")
+    tmp = TAILSCALE_RELAYS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"ts": int(time.time()), "relays": relays}, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, TAILSCALE_RELAYS)
+    return f"Tailscale relays: {len(relays)} addresses"
+
+
 def public_ip(s):
     try:
         ip = ipaddress.ip_address(s)
@@ -244,7 +269,7 @@ def main():
     except Exception as e:  # the old file stays in place
         report.append(f"hagezi=FAILED({type(e).__name__}: {str(e)[:60]})")
         print("malicious-domain list: FAILED, kept the old one:", e)
-    for step in (refresh_nrd, lambda: retro_hunt(rows)):
+    for step in (refresh_nrd, refresh_tailscale_relays, lambda: retro_hunt(rows)):
         try:
             print(step())
         except Exception as e:

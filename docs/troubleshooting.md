@@ -1,8 +1,8 @@
 # Troubleshooting and FAQ
 
 **Start here:** `sudo ids-pi doctor`. It checks the settings, the capture port, the mirror (it listens for a few
-seconds), every service, Zeek, the watchdog's findings, disk, heat, power, the clock, rule and intel updates, the
-console, phone alerts and the backup drive. Each problem comes with the fix.
+seconds), every service, Zeek, Suricata's kernel bypass, the watchdog's findings, disk, heat, power, the clock, rule
+and intel updates, the console, phone alerts and the backup drive. Each problem comes with the fix.
 
 ```text
 IDS-Pi doctor 0.9.0 (listening 8 s on the mirror)
@@ -58,7 +58,8 @@ IDS-Pi doctor 0.9.0 (listening 8 s on the mirror)
 
 | Symptom | What to do |
 |---|---|
-| Suricata drops packets | Sustained heavy traffic, or heat. Check the temperature; `ZEEK_WORKERS=1` frees a CPU core. Short bursts only make a note. |
+| Suricata drops packets | Sustained heavy traffic, or heat. Check the temperature, and that `sudo ids-pi doctor` shows **Kernel bypass: on** (it keeps full-speed downloads out of Suricata's ring). `ZEEK_WORKERS=1` frees a CPU core. Short bursts only make a note. |
+| Kernel bypass is off | `sudo ids-pi doctor` gives the reason. Rebuild with `sudo bash /opt/ids-pi/src/install-sensor.sh --env /etc/ids/site.env --update`; the build's output says why it stopped. Without it, everything still works; Suricata just reads and skips the packets of connections it's done with. See [ebpf/README.md](../ebpf/README.md). |
 | *Zeek isn't running* | `sudo systemctl restart zeek`; if that fails, `sudo /opt/zeek/bin/zeekctl diag`. |
 | The disk fills up | Lower `PCAP_MAX_GB` or `STARTS_MAX_GB` (`sudo ids-pi setup`, step 4). |
 | *Backup drive isn't mounted* | Optional. Mount a second drive at `/mnt/sdbackup` (e.g. the SD card, when the Pi boots from NVMe) through `/etc/fstab`. |

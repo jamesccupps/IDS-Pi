@@ -21,6 +21,7 @@ python3 /usr/local/lib/ids-pi/ids_site.py check
 | `SENSOR_IP` | (detected) | The Pi's management address. Its own traffic (rule and feed downloads) is never alerted on. Space-separate several. |
 | `CAPTURE_IFACE` | `eth0` | The port on the mirror. It gets no address and never sends. |
 | `ZEEK_WORKERS` | `2` (8 GB) / `1` | Zeek processes sharing the capture port. Two keep up with LAN-speed bursts; one uses ~600 MB less. |
+| `KERNEL_BYPASS` | `yes` | A small filter in the kernel drops the rest of each connection Suricata is done with, so full-speed downloads don't overflow its capture ring. The installer builds the filter (clang for a minute, removed again). `no` = Suricata reads and skips those packets itself. See [ebpf/README.md](../ebpf/README.md). |
 
 ## Your networks
 

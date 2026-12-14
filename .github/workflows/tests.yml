@@ -45,8 +45,45 @@ jobs:
         with:
           persist-credentials: false
       - name: bash -n (syntax)
-        run: for f in install-sensor.sh get.sh bin/ids-backup.sh bin/pcap-prune.sh bin/ids-notify-setup console/ids-console; do bash -n "$f"; done
+        run: for f in install-sensor.sh get.sh ebpf/build.sh bin/ids-backup.sh bin/pcap-prune.sh bin/ids-notify-setup console/ids-console; do bash -n "$f"; done
       - name: shellcheck (errors)
-        run: shellcheck --severity=error install-sensor.sh get.sh bin/ids-backup.sh bin/pcap-prune.sh bin/ids-notify-setup console/ids-console
+        run: shellcheck --severity=error install-sensor.sh get.sh ebpf/build.sh bin/ids-backup.sh bin/pcap-prune.sh bin/ids-notify-setup console/ids-console
       - name: The console's script parses
         run: node --check console/static/app.js
+
+  ebpf:
+    # The kernel-bypass filter, built the way the installer builds it (ebpf/build.sh: clang installed for the build
+    # and removed again) with Debian's own Suricata, then loaded into the runner's kernel so its verifier checks it.
+    name: Kernel bypass filter on Debian ${{ matrix.debian }}
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ["12", "13"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, verify, install, and check clang is gone again
+        env:
+          DEBIAN: ${{ matrix.debian }}
+        run: |
+          image=$([ "$DEBIAN" = 12 ] && echo debian:bookworm || echo debian:trixie)
+          docker run --rm --privileged -e DEBIAN -v "$PWD:/src:ro" "$image" bash -c '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            from=()
+            if [ "$DEBIAN" = 12 ]; then  # Debian 12s own Suricata is 6.x: the installer takes 7.x from backports
+              echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/bp.list
+              from=(-t bookworm-backports)
+            fi
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends "${from[@]}" suricata >/dev/null
+            apt-get install -y -qq --no-install-recommends python3 >/dev/null
+            suricata -V
+            bash /src/ebpf/build.sh --install
+            test -s /usr/local/lib/suricata/ebpf/bypass_filter.bpf
+            if command -v clang; then echo "clang was left installed"; exit 1; fi
+            bash /src/ebpf/build.sh --install | grep "up to date"'
+

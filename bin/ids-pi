@@ -10,7 +10,7 @@
   sudo ids-pi uninstall   remove IDS-Pi (your data stays unless you add --purge)
   ids-pi version
 """
-import argparse, getpass, json, os, shutil, ssl, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, getpass, json, os, re, shutil, ssl, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
@@ -299,6 +299,7 @@ def cmd_setup(a):
     values = {
         "SENSOR_NAME": g("SENSOR_NAME", "ids-pi"), "SENSOR_IP": mgmt_ip, "CAPTURE_IFACE": cap,
         "ZEEK_WORKERS": g("ZEEK_WORKERS", "2" if f["memory"] >= 7 * 2**30 else "1"),
+        "KERNEL_BYPASS": on("KERNEL_BYPASS", "yes"),
         "NETWORKS": " ".join(f"{ids_setup.env_name(n['name'])}={n['cidr']}" for n in nets),
         "GATEWAYS": " ".join(n["gateway"] for n in nets if n.get("gateway")),
         "IOT_NETS": " ".join(ids_setup.env_name(n["name"]) for n in nets if n["kind"] == "iot"),
@@ -375,6 +376,40 @@ def svc(unit):
     return run(["systemctl", "is-active", unit]).stdout.strip() or "unknown"
 
 
+EBPF_FILE = "/usr/local/lib/suricata/ebpf/bypass_filter.bpf"
+
+
+def kernel_bypass_row(site, log_path=None):
+    """Whether Suricata drops the flows it's done with in the kernel (eBPF; ebpf/README.md)."""
+    title = "Kernel bypass"
+    if not site.data.get("kernel_bypass", True):
+        return ("info", title, "off (KERNEL_BYPASS=no)", "")
+    try:
+        src = source_dir()
+    except SystemExit:  # the downloaded files are gone: the hint still names where they normally are
+        src = os.path.join(SRC_HOME, "src")
+    rebuild = f"sudo bash {os.path.join(src, 'install-sensor.sh')} --env {ids_site.ENV_PATH} --update"
+    if not os.path.exists(EBPF_FILE):
+        return ("info", title, "off: the filter isn't built here, so Suricata skips finished flows after reading them",
+                rebuild)
+    try:
+        with open(log_path or os.path.join(os.path.dirname(site.path("eve")), "suricata.log"), errors="replace") as f:
+            log = f.read()[-500_000:]
+    except OSError:
+        return ("info", title, "filter installed (run with sudo to see whether Suricata loaded it)", "")
+    start = log.rfind("This is Suricata version")
+    log = log[start:] if start >= 0 else log
+    n = log.count("Activated eBPF filter on socket")
+    if n:
+        return ("ok", title, f"on: the kernel drops flows Suricata is done with ({n} capture thread(s))", "")
+    # Suricata 7 writes "[pid - thread] date time Warning: ebpf: ..." to suricata.log
+    bad = [m[1] for m in (re.search(r"\b(?:Error|Warning): (.*)", l) for l in log.splitlines() if "bpf" in l.lower())
+           if m]
+    if bad:
+        return ("warn", title, f"Suricata couldn't load the filter: {bad[-1].strip()[:160]}", rebuild)
+    return ("info", title, "filter installed; on after Suricata's next restart", "sudo systemctl restart suricata")
+
+
 def doctor_rows(site, sample=8):
     """[(level, title, detail, fix)]: everything that has to be right for the sensor to see and report."""
     rows = []
@@ -419,6 +454,7 @@ def doctor_rows(site, sample=8):
     ok = bool(nodes) and all(n[3] == "running" for n in nodes)
     add("ok" if ok else "fail", "Zeek", f"{len(nodes)} process(es) running" if ok else (z.stdout.strip()[-200:] or z.stderr.strip()[-200:]),
         "" if ok else "sudo systemctl restart zeek; if it fails: sudo /opt/zeek/bin/zeekctl diag")
+    add(*kernel_bypass_row(site))
     wd = {}
     try:
         wd = json.load(open(site.path("analyze", "watchdog.json")))

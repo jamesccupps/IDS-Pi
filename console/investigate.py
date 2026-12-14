@@ -22,7 +22,7 @@ SITE = None  # set by configure() (the console calls it with the site settings)
 
 def configure(site):
     """Paths and options from the site settings (console/app.py calls this at start and in demo mode)."""
-    global SITE, SETTINGS, INTEL_FILE, BAD_DOMAINS, NRD_DB, GEO_DB, TAILNET
+    global SITE, SETTINGS, INTEL_FILE, BAD_DOMAINS, NRD_DB, GEO_DB, TAILNET, RELAYS
     SITE = site
     SETTINGS = os.environ.get("IDS_CLAUDE_SETTINGS") or site.path("console", "claude.json")  # env: tests only
     INTEL_FILE = site.path("zeek_intel", "feeds.intel")
@@ -30,6 +30,7 @@ def configure(site):
     NRD_DB = site.path("intel", "nrd.db")
     GEO_DB = site.path("geoip", "dbip-country-lite.mmdb")
     TAILNET = site.path("analyze", "tailnet.json")  # written hourly by ids-analyze (root can ask tailscaled)
+    RELAYS = site.path("intel", "tailscale-relays.json")  # Tailscale's public relay map, from ids-intel-update
 
 # id: (label, $/MTok input, output, cache read). Web search: $10 per 1,000. Haiku's prices are for prompts up to
 # 100K tokens (an explanation stays far below that).
@@ -455,11 +456,17 @@ def _threat_lists(ip):
 
 def _tailscale(ip):
     """Whether an address is one of your Tailscale devices' own addresses or a Tailscale relay."""
+    d = {}
     try:
         with open(TAILNET) as f:
             d = json.load(f)
     except (OSError, ValueError):
-        return None
+        pass
+    try:
+        with open(RELAYS) as f:
+            d["relays"] = {**(json.load(f).get("relays") or {}), **(d.get("relays") or {})}
+    except (OSError, ValueError, AttributeError):
+        pass
     if ip in (d.get("relays") or {}):
         return (f"a Tailscale relay server ({d['relays'][ip]}): every Tailscale device measures its distance to "
                 "these every few minutes")
