@@ -5,14 +5,16 @@ seconds), every service, Zeek, Suricata's kernel bypass, the watchdog's findings
 and intel updates, the console, phone alerts and the backup drive. Each problem comes with the fix.
 
 ```text
-IDS-Pi doctor 0.9.0 (listening 8 s on the mirror)
+IDS-Pi doctor 0.9.1 (listening 8 s on the mirror)
   ✓ Settings: /etc/ids/site.json
   ✓ Capture port eth0: link at 1000 Mb/s
   ✗ Mirror: Traffic in one direction only: set the mirror to copy both directions (ingress and egress, or 'both').
       → Set the switch to copy (mirror) the port your router's uplink is plugged into, both directions ...
   ✓ Suricata: active
   ...
-  14 fine, 1 problem
+  ✓ Kernel bypass: on: the kernel drops flows Suricata is done with (3 capture thread(s))
+  ...
+  15 fine, 1 problem
 ```
 
 `ids-pi status` gives a one-screen summary without changing anything.

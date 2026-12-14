@@ -4,6 +4,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-14
+
 ### Added
 - **Kernel bypass for Suricata** (`KERNEL_BYPASS=yes`, on by default): once Suricata is done with a connection, an
   eBPF filter drops the rest of its packets in the kernel instead of copying each one into Suricata's capture ring.
@@ -19,6 +21,11 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   itself runs Tailscale. The console's Explain names them too.
 - The one-line installer left its download (about 1 MB) in `/opt/ids-pi/download.*` each time it ran.
 - The one-line installer stopped at once when run without a terminal (for example `ssh pi 'curl ... | sudo bash -s -- --yes'`).
+
+### Updating
+`sudo ids-pi update` installs it. The update builds the kernel-bypass filter, which takes a minute or two: clang is
+downloaded for the build and removed again. The capture services restart once at the end, so there are a few
+seconds without capture. `sudo ids-pi doctor` then shows **Kernel bypass: on**.
 
 ## [0.9.0] — 2026-12-13, first public release
 
