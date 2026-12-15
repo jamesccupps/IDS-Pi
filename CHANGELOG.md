@@ -4,6 +4,13 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Fixed
+- The console's open pages now keep up with the badge. The Overview badge was updated every minute, but each page
+  kept what it drew when it opened, so the badge could show a new item while Needs attention still said "Nothing
+  needs attention" until a reload. The Overview now updates its tiles, totals and Needs attention in place; Alerts
+  and Findings redraw when something new needs a look (keeping open groups and the scroll), but not while you're
+  typing, selecting text or in the middle of a choice. A tab you come back to checks at once.
+
 ## [0.9.1] — 2026-12-14
 
 ### Added

@@ -4,6 +4,11 @@ Open `https://<the Pi's address>:8443` and sign in. With Tailscale on, `https://
 no password. Every page has a time range (1 hour to 14 days) where it makes sense, and the console has its own
 **Help** page.
 
+An open page keeps itself current: once a minute (and as soon as you come back to the tab) the console checks what
+needs attention. The Overview updates its tiles, totals and Needs attention in place; Alerts and Findings redraw
+when something new needs a look, keeping open groups and your scroll position. They wait while you're typing in a
+filter, selecting text, reading a "Why?" row or choosing *this device* / *any device*.
+
 ![The overview](screenshots/overview.png)
 
 ## Overview

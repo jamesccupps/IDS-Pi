@@ -318,13 +318,7 @@ async function pageOverview() {
   if (tok !== routeToken) return;
   $("#tiles").innerHTML = healthTiles(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
   $("#firstrun").innerHTML = firstRun(o);
-  const ac = o.alert_counts || {};
-  $("#stats").innerHTML = [
-    ["Downloaded", fmtB(o.internet.down), "from the internet"],
-    ["Uploaded", fmtB(o.internet.up), "to the internet"],
-    ["Connections", fmtN(o.internet.n), fmtN(o.dns_count) + " DNS lookups"],
-    ["Alerts", fmtN((ac[1] || 0) + (ac[2] || 0) + (ac[3] || 0)), `${ac[1] || 0} high · ${ac[2] || 0} medium · ${ac[3] || 0} low · ${fmtN(ac[4] || 0)} info`],
-  ].map(([l, v, s]) => `<div class="card stat"><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span></div>`).join("");
+  $("#stats").innerHTML = statCards(o);
   $("#att").innerHTML = attentionList(o.attention, o.attention_acked);
   stackChart($("#hourly"), o.hourly, [["down", "var(--down)", "Download"], ["up", "var(--up)", "Upload"], ["local", "var(--local)", "Between networks"]]);
   $("#topdev").innerHTML = bars(o.top_devices, {
@@ -342,6 +336,16 @@ async function pageOverview() {
     $("#udm").innerHTML = udmTable(o.udm.latest);
   }
   $("#ctry").innerHTML = bars(o.countries, { total: d => d.b, label: d => `<span class="flag">${flag(d.cc)}</span> ${esc(d.cc)}`, value: d => fmtB(d.b) + " · " + fmtN(d.n) });
+}
+
+function statCards(o) {
+  const ac = o.alert_counts || {};
+  return [
+    ["Downloaded", fmtB(o.internet.down), "from the internet"],
+    ["Uploaded", fmtB(o.internet.up), "to the internet"],
+    ["Connections", fmtN(o.internet.n), fmtN(o.dns_count) + " DNS lookups"],
+    ["Alerts", fmtN((ac[1] || 0) + (ac[2] || 0) + (ac[3] || 0)), `${ac[1] || 0} high · ${ac[2] || 0} medium · ${ac[3] || 0} low · ${fmtN(ac[4] || 0)} info`],
+  ].map(([l, v, s]) => `<div class="card stat"><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span></div>`).join("");
 }
 
 /* ---------- the first hours: what has to happen before there's anything to see, with the fix for each step */
@@ -1189,6 +1193,7 @@ async function route() {
   timers = [];
   hideTip();
   routeToken++;
+  attSeen = null;  // the next poll records what this page shows
   const h = location.hash.replace(/^#\/?/, "").split("?")[0];
   const [page, arg] = h.split("/");
   if (h !== route.last) { scrollTo(0, 0); route.last = h; }
@@ -1203,13 +1208,73 @@ async function route() {
   badges();
 }
 
+/* ---------- keeping the open page current
+   The badge polls every minute, but pages used to keep what they drew on load, so a new item lit the badge while
+   Needs attention still said "Nothing needs attention" until a reload. Each poll now compares what needs attention
+   with what the page drew: Overview redraws its tiles, totals and list in place; Alerts and Findings redraw (keeping
+   open groups and the scroll) unless the person is typing, selecting text or in the middle of something there. */
+let attSeen = null;   // what needed attention when the current page drew: {set, full}
+let lastPoll = 0;
+function attSig(o) {
+  const all = [...(o.attention || []), ...(o.attention_acked || [])];
+  return {
+    set: JSON.stringify(all.map(a => [a.key, !!a.acked]).sort()),
+    full: JSON.stringify(all.map(a => [a.key, !!a.acked, a.n, a.ts, a.blocked || "", a.snoozed_until || 0]).sort()),
+  };
+}
+const curPage = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/")[0] || "overview";
+const midChoice = el => !!(el && el.querySelector("[data-normal-scope], button:disabled"));
+function busy() {
+  const a = document.activeElement;
+  return !!(a && a.matches("input:not([type=checkbox]):not([type=radio]), textarea, select"))
+    || String(getSelection()).trim() !== "" || !!$("tr.detail") || midChoice(main());
+}
+async function keepCurrent(o24, s, tok) {
+  const page = curPage();
+  if (page === "overview") {
+    const hours = +pref("hours", 24);
+    const o = hours === 24 ? o24 : await api("/api/overview?hours=" + hours);
+    if (tok !== routeToken || !$("#att") || !$("#tiles .tile")) return;  // still drawing: its own data is newer
+    $("#tiles").innerHTML = healthTiles(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
+    $("#firstrun").innerHTML = firstRun(o);
+    $("#stats").innerHTML = statCards(o);
+    if (s.full !== attSeen.full && !midChoice($("#att"))) {
+      const open = $("#att details")?.open;
+      $("#att").innerHTML = attentionList(o.attention, o.attention_acked);
+      if (open && $("#att details")) $("#att details").open = true;
+      attSeen = s;
+    }
+    return;
+  }
+  if (s.set === attSeen.set || !["alerts", "findings"].includes(page)) { attSeen = s; return; }
+  if (busy()) return;  // the next poll tries again
+  const open = new Set($$(".grp.open").map(g => g.dataset.sig)), y = scrollY, m = main();
+  m.style.minHeight = m.offsetHeight + "px";  // the page keeps its height while it redraws, so the scroll stays put
+  try {
+    await route();
+    if (curPage() !== page) return;
+    $$(".grp").forEach(g => { if (open.has(g.dataset.sig)) g.classList.add("open"); });
+    scrollTo(0, y);
+  } finally { m.style.minHeight = ""; }
+}
+
 async function badges() {
   try {
+    const tok = routeToken;
     const o = await api("/api/overview?hours=24");
+    lastPoll = Date.now();
     const att = o.attention.filter(a => a.severity === "high").length, med = o.attention.filter(a => a.severity === "medium").length;
     const slot = $('.badge-slot[data-k="overview"]');
     if (slot) slot.innerHTML = att ? `<span class="badge">${att}</span>` : med ? `<span class="badge warn">${med}</span>` : "";
     healthTiles(o.health);
+    const s = attSig(o);
+    if (tok === routeToken && !keepCurrent.busy) {
+      if (attSeen) {
+        keepCurrent.busy = true;
+        try { await keepCurrent(o, s, tok); } finally { keepCurrent.busy = false; }
+      }
+      if (!attSeen) attSeen = s;  // a page just drew (or redrew above): this is what it shows
+    }
     const me = await api("/api/me");
     const f = me.features || FEAT;
     $("#navfoot").innerHTML = (FEAT.demo ? "demo: made-up data" : `${esc(me.user)}${me.tailscale ? " · via Tailscale" : ` · <a href="#" id="logout">sign out</a>`}`) +
@@ -1227,3 +1292,5 @@ let lastWidth = innerWidth;
 addEventListener("resize", () => { clearTimeout(window._rs); window._rs = setTimeout(() => { if (innerWidth === lastWidth) return; lastWidth = innerWidth; if (/overview|live|device/.test(location.hash) || !location.hash) route(); }, 400); });
 api("/api/me").then(m => { FEAT = m.features || {}; }).catch(() => {}).finally(route);
 every.global = setInterval(badges, 60000);
+// A tab in the background gets its timers slowed down: catch up as soon as it is looked at again.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastPoll > 15000) badges(); });
