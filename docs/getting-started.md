@@ -56,7 +56,7 @@ until you've answered the questions and said yes.
 Press **Enter** to take the answer in brackets. A run looks like this:
 
 ```text
-IDS-Pi setup 0.9.2  (Enter takes the answer in [brackets]; Ctrl+C stops)
+IDS-Pi setup 0.9.3  (Enter takes the answer in [brackets]; Ctrl+C stops)
 
 1. This Pi
   ✓ Hardware: Raspberry Pi 5 Model B Rev 1.1
