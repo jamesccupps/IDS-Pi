@@ -4,6 +4,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-12-16
+
 ### Added
 - **Remote control, tunnels and drop services.** A device's first use of a remote-control tool (AnyDesk,
   TeamViewer, ScreenConnect, Quick Assist and 44 more), a tunnel (ngrok, Cloudflare Tunnel, playit.gg ...), an
@@ -58,6 +60,12 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   needs attention" until a reload. The Overview now updates its tiles, totals and Needs attention in place; Alerts
   and Findings redraw when something new needs a look (keeping open groups and the scroll), but not while you're
   typing, selecting text or in the middle of a choice. A tab you come back to checks at once.
+
+### Updating
+`sudo ids-pi update` installs it, along with the new 5-minute check. Within five minutes the sensor reads its last
+30 days of logs once, at low priority, to learn which of the watched services your devices already use: those
+appear as low notes on Findings and nothing goes to your phone. From then on, a device's first use of one is a
+finding. Nothing in your settings needs to change.
 
 ## [0.9.1] — 2026-12-14
 
