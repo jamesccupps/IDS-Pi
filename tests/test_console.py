@@ -1,6 +1,8 @@
 """The console: who the loopback port lets in, what the page is told is switched on, plain titles for Zeek's notices,
-slow answers that are kept, the Help page's test name, and a demo-mode smoke test."""
-import json, os, sqlite3, subprocess, sys, threading, time, unittest, urllib.error, urllib.request
+slow answers that are kept, the Help page's test name, read-only monitor keys, and a demo-mode smoke test.
+"""
+import contextlib, hashlib, io, json, os, sqlite3, subprocess, sys, threading, time, unittest
+import urllib.error, urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -203,6 +205,166 @@ class HelpPage(unittest.TestCase):
         app._cache.pop("help", None)
         self.assertIsNone(app.q_help(None, {})["test_domain"])
 
+
+class MonitorKey(unittest.TestCase):
+    """A read-only key for another program (`ids-pi monitor-key`, docs/api.md): on the HTTPS port it reads the
+    listed pages and nothing else, never changes anything, and stops working the moment it's revoked."""
+
+    @classmethod
+    def setUpClass(cls):
+        c = app.db_connect()
+        c.executescript(app.SCHEMA)
+        c.close()
+        cls.srv = app.Server(("127.0.0.1", 0), local_only=False)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        self.addCleanup(app.save_conf, app.load_conf())
+        app._monitor_seen.clear()
+        self.key = self.make("hub")
+
+    def make(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(app.monitor_key_cli(list(argv)), 0)
+        keys = [w for w in out.getvalue().split() if app.MONITOR_KEY_RE.fullmatch(w) and len(w) >= 40]
+        return keys[0] if keys else out.getvalue()
+
+    def call(self, path, key=None, method="GET", body=None, headers=None):
+        h = dict(headers or {})
+        if key:
+            h["Authorization"] = "Bearer " + key
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.base + path, headers=h, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read() or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"null"), e.headers
+
+    def test_only_a_hash_is_kept(self):
+        conf = open(app.CONF).read()
+        self.assertNotIn(self.key, conf)
+        self.assertIn(hashlib.sha256(self.key.encode()).hexdigest(), conf)
+
+    def test_reads_the_listed_pages(self):
+        with mock.patch.object(app, "health", return_value={"services": {"suricata": "active"}}), \
+                mock.patch.object(app, "timers_info", return_value={}):
+            code, body, _ = self.call("/api/status", self.key)
+        self.assertEqual((code, body["services"]), (200, {"suricata": "active"}))
+        self.assertEqual((body["sensor"], body["version"]), ("ids-test", app.ids_site.VERSION))
+        for path in ("/api/findings", "/api/alerts"):
+            code, body, _ = self.call(path, self.key)
+            self.assertEqual(code, 200, path)
+            self.assertAlmostEqual(body["now"], time.time(), delta=60)
+
+    def test_refuses_everything_else(self):
+        for path in ("/", "/app.js", "/api/settings", "/api/devices", "/api/explanations?k=x", "/api/me",
+                     "/api/pcap?ts=1", "/api/evidencefile?id=x", "/api/pcapfile?name=x", "/api/owners?ip=192.0.2.1"):
+            self.assertEqual(self.call(path, self.key)[0], 403, path)
+        c = app.db_connect()
+        self.addCleanup(c.close)
+        for path, body in (("/api/ack", {"key": "alert|1"}), ("/api/mute", {"sig_id": 1}), ("/api/settings", {}),
+                           ("/api/explain", {"key": "alert|1"}), ("/api/normal", {"key": "alert|1"}), ("/login", {})):
+            self.assertEqual(self.call(path, self.key, "POST", body)[0], 403, path)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM acks").fetchone()[0], 0)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM muted").fetchone()[0], 0)
+
+    def test_a_cookie_doesnt_widen_it(self):
+        token = "session-test-value-0123456789"
+        c = app.db_connect()
+        self.addCleanup(c.close)
+        c.execute("INSERT INTO sessions VALUES(?,?)", (hashlib.sha256(token.encode()).hexdigest(), time.time() + 60))
+        c.commit()
+        self.addCleanup(lambda: (c.execute("DELETE FROM sessions"), c.commit()))
+        cookie = {"Cookie": "ids_session=" + token}
+        self.assertEqual(self.call("/api/settings", None, headers=cookie)[0], 200)  # the session alone may
+        self.assertEqual(self.call("/api/settings", self.key, headers=cookie)[0], 403)
+        self.assertEqual(self.call("/api/settings", "x" * 43, headers=cookie)[0], 401)
+
+    def test_wrong_replaced_and_revoked_keys(self):
+        code, body, headers = self.call("/api/findings", "x" * 43)
+        self.assertEqual((code, headers.get("WWW-Authenticate")), (401, "Bearer"))
+        self.assertEqual(self.call("/api/findings", "short")[0], 401)
+        self.assertEqual(self.call("/api/findings")[0], 401)  # no key, no session: the login answer as before
+        new = self.make("hub")  # the same name again replaces the key
+        self.assertEqual(self.call("/api/findings", self.key)[0], 401)
+        self.assertEqual(self.call("/api/findings", new)[0], 200)
+        other = self.make("laptop")
+        self.make("hub", "--revoke")
+        self.assertEqual(self.call("/api/findings", new)[0], 401)
+        self.assertEqual(self.call("/api/findings", other)[0], 200)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(app.monitor_key_cli(["hub", "--revoke"]), 1)
+            self.assertEqual(app.monitor_key_cli(["no spaces"]), 2)
+
+    def test_last_use_is_listed(self):
+        self.assertIn("not used yet", self.make("--list"))
+        self.call("/api/alerts", self.key)
+        listing = self.make("--list")
+        self.assertIn("hub: made ", listing)
+        self.assertIn("from 127.0.0.1", listing)
+
+    def test_the_loopback_port_ignores_it(self):
+        local = app.Server(("127.0.0.1", 0), local_only=True)
+        threading.Thread(target=local.serve_forever, daemon=True).start()
+        self.addCleanup(local.server_close)
+        self.addCleanup(local.shutdown)
+        req = urllib.request.Request(f"http://127.0.0.1:{local.server_address[1]}/api/findings",
+                                     headers={"Authorization": "Bearer " + self.key})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(e.exception.code, 403)
+
+    def test_since_reads_only_what_changed(self):
+        now = time.time()
+        a = sqlite3.connect(app.ANALYZE_DB)
+        self.addCleanup(os.remove, app.ANALYZE_DB)
+        a.executescript("""CREATE TABLE findings(key TEXT PRIMARY KEY, first REAL, last REAL, n INTEGER,
+            severity TEXT, kind TEXT, device TEXT, detail TEXT);
+            CREATE TABLE devices(key TEXT PRIMARY KEY, ip TEXT, net TEXT, dhcp_name TEXT, first REAL, last REAL);""")
+        cam_mac = "02:00:00:00:28:12"
+        a.execute("INSERT INTO devices VALUES(?,?,?,?,?,?)", (cam_mac, "192.168.60.12", "IoT", "", now, now))
+        a.executemany("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?)", [
+            (f"new_dest|{cam_mac}|old", now - 7200, now - 7200, 1, "medium", "new_dest", cam_mac, "old"),
+            (f"new_dest|{cam_mac}|new", now - 60, now - 60, 1, "high", "new_dest", cam_mac, "new"),
+            ("scan|192.168.1.20", now - 30, now - 30, 2, "medium", "scan", "192.168.1.20", "a scan")])
+        a.commit()
+        a.close()
+        app._cache.pop("device_ips", None)
+        self.addCleanup(app._cache.pop, "device_ips", None)
+        c = app.db_connect()
+        self.addCleanup(c.close)
+        c.executemany("INSERT INTO alerts(ts, flow_id, sig_id, signature, category, severity, src_ip, dest_ip, rank) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)", [(now - 7200, 1, 9001, "Old one", "x", 2, "192.168.1.20", OUT, 2),
+                                                    (now - 50, 2, 9002, "New one", "x", 1, "192.168.1.20", OUT, 1)])
+        c.commit()
+        self.addCleanup(lambda: (c.execute("DELETE FROM alerts"), c.commit()))
+        code, body, _ = self.call("/api/findings", self.key)
+        self.assertEqual(len(body["findings"]), 3)
+        code, body, _ = self.call(f"/api/findings?since={now - 600}", self.key)
+        got = {f["key"]: f for f in body["findings"]}
+        self.assertEqual(set(got), {"new_dest|02:00:00:00:28:12|new", "scan|192.168.1.20"})
+        cam = got["new_dest|02:00:00:00:28:12|new"]
+        self.assertEqual((cam["device_mac"], cam["device_ip"]), ("02:00:00:00:28:12", "192.168.60.12"))
+        self.assertEqual((got["scan|192.168.1.20"]["device_mac"], got["scan|192.168.1.20"]["device_ip"]),
+                         (None, "192.168.1.20"))
+        code, body, _ = self.call(f"/api/alerts?since={now - 600}", self.key)
+        self.assertEqual([g["sig_id"] for g in body["groups"]], [9002])
+        self.assertEqual([e["sig_id"] for e in body["events"]], [9002])
+        self.assertEqual(self.call("/api/alerts?since=soon", self.key)[0], 400)
+
+
+OUT = "198.51.100.7"
 
 if __name__ == "__main__":
     unittest.main()

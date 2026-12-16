@@ -116,6 +116,9 @@ each reaches and lists the files, each downloadable.
 The sensor itself: services, scheduled jobs (last and next run), the watchdog's sensor events from the last 7
 days, row counts and database sizes, Zeek notices, threat-intel matches, and muted signatures.
 
+Another program, such as a monitoring hub, can read this page, Findings, Alerts and the Overview with a read-only
+key (`sudo ids-pi monitor-key NAME`). See [reading the sensor from another program](api.md).
+
 ## Settings
 
 ![Settings](screenshots/settings.png)

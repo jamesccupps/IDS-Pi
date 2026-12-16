@@ -3,6 +3,8 @@
 
 One process, two listeners (ports from site.json "console"):
   0.0.0.0:8443    HTTPS (self-signed) for your network, with a password set by `app.py passwd`.
+                  It also takes read-only monitor keys (`app.py monitor-key`, docs/api.md) for another program,
+                  such as a monitoring hub: a few GET pages, nothing that changes anything.
   127.0.0.1:8099  plain HTTP on loopback only. It lets in (a) the sensor's own tools (ids-notify, ids-ha-push),
                   which present the token in /etc/ids/local-api-token, and (b) with Tailscale on in site.json,
                   requests that `tailscale serve` has signed with the Tailscale-User-Login header (only a logged-in
@@ -330,6 +332,7 @@ CREATE TABLE IF NOT EXISTS explanations(key TEXT PRIMARY KEY, ts REAL, status TE
 CREATE TABLE IF NOT EXISTS normal_rules(id INTEGER PRIMARY KEY, pattern TEXT UNIQUE, created REAL, user TEXT, label TEXT,
   hits INTEGER DEFAULT 0, last_hit REAL);
 CREATE TABLE IF NOT EXISTS evidence_pins(id TEXT PRIMARY KEY, ts REAL, user TEXT);
+CREATE TABLE IF NOT EXISTS monitor_use(name TEXT PRIMARY KEY, ts REAL, ip TEXT);
 """
 
 
@@ -1422,20 +1425,52 @@ def findings_rows(since, include_acked=True):
     return rows if include_acked else [r for r in rows if not r["acked"]]
 
 
+def window(p, hours):
+    """Where a list starts: `hours` back (the page's choice), or later when the caller passes `since` (Unix
+    seconds), as a monitoring hub does to read only what changed since its last look (docs/api.md)."""
+    start = time.time() - float(p.get("hours", hours)) * 3600
+    return max(start, float(p["since"])) if p.get("since") else start
+
+
+def device_ips():
+    """{device key: its latest address} from the analyzer (a device's key is its MAC, or its IP without one)."""
+    def f():
+        try:
+            a = db_connect(ANALYZE_DB, ro=True)
+            out = {r[0]: r[1] for r in a.execute("SELECT key, ip FROM devices")}
+            a.close()
+            return out
+        except sqlite3.Error:
+            return {}
+    return cached("device_ips", 60, f)
+
+
+def is_ip(s):
+    try:
+        ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
 def q_findings(c, p):
-    since = time.time() - float(p.get("hours", 168)) * 3600
-    rows = findings_rows(since)
+    now = time.time()
+    rows = findings_rows(window(p, 168))
     if p.get("all") != "1":
         rows = [r for r in rows if r["severity"] != "info"]
+    ips = device_ips()
     for r in rows:
         r["title"], r["detail"] = finding_title(r["kind"], r["detail"])
         dev = r["device"] or ""
         r["device_name"] = (NAMES_DB.name(mac=dev) if MAC_RE.match(dev) else NAMES_DB.name(ip=dev)) if dev else None
-    return {"findings": rows}
+        r["device_mac"] = dev if MAC_RE.match(dev) else None
+        r["device_ip"] = ips.get(dev) or (dev if is_ip(dev) else None)
+    return {"findings": rows, "now": now}
 
 
 def q_alerts(c, p):
-    since = time.time() - float(p.get("hours", 24)) * 3600
+    now = time.time()
+    since = window(p, 24)
     args = [since]
     where = "ts > ?"
     if p.get("sev"):
@@ -1474,7 +1509,7 @@ def q_alerts(c, p):
         h = c.execute("SELECT COUNT(*), COUNT(DISTINCT sig_id) FROM alerts WHERE ts > ? AND rank > ?",
                       (since, int(p["sev"]))).fetchone()
         hidden = {"n": h[0], "kinds": h[1]}
-    return {"groups": groups, "events": events, "hidden": hidden}
+    return {"groups": groups, "events": events, "hidden": hidden, "now": now}
 
 
 def model_by_device():
@@ -1739,6 +1774,8 @@ def q_status(c, p):
         except OSError:
             pass
     h["sizes"] = sizes
+    h.update(sensor=SITE.name, version=ids_site.VERSION, latest=LATEST.get("tag") if LATEST.get("newer") else None,
+             now=time.time())
     return h
 
 
@@ -1950,6 +1987,120 @@ def pcap_window(data, t0, t1):
     return data[:24], keep
 
 
+# ------------------------------------------------------------------ monitor keys
+
+# What a read-only monitor key may GET (docs/api.md). Everything else, and every POST, is refused for it.
+MONITOR_API = {"/api/status": q_status, "/api/findings": q_findings, "/api/alerts": q_alerts,
+               "/api/overview": q_overview}
+MONITOR_KEY_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
+MONITOR_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+_monitor_seen = {}  # name -> when its last use was written down (once every 5 minutes is plenty)
+
+
+def monitor_key_name(key):
+    """The name of the monitor key `key` is (made by `ids-pi monitor-key`), or None. Only a hash of each key is
+    kept, in console.json; the file is read on each request, so a new or revoked key counts at once."""
+    if not MONITOR_KEY_RE.fullmatch(key or ""):
+        return None
+    h = hashlib.sha256(key.encode()).hexdigest()
+    for k in load_conf().get("monitor_keys") or []:
+        if hmac.compare_digest(h, str(k.get("hash", ""))):
+            return str(k.get("name") or "monitor")
+    return None
+
+
+def note_monitor_use(name, ip):
+    now = time.time()
+    if now - _monitor_seen.get(name, 0) < 300:
+        return
+    _monitor_seen[name] = now
+    try:
+        c = db_connect()
+        c.execute("INSERT OR REPLACE INTO monitor_use VALUES(?,?,?)", (name, now, ip))
+        c.commit()
+        c.close()
+    except sqlite3.Error:
+        pass
+
+
+def cert_fingerprint():
+    """The console certificate's SHA-256 fingerprint, for a program that pins it (the certificate is self-signed)."""
+    try:
+        der = ssl.PEM_cert_to_DER_cert(open(CERT).read())
+    except (OSError, ValueError):
+        return None
+    return ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
+
+
+def monitor_key_cli(argv):
+    """`sudo ids-pi monitor-key [NAME] [--revoke] [--list]` (runs as the console's user, like passwd)."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="ids-pi monitor-key",
+                                 description="A read-only key for another program, such as a monitoring hub: it can "
+                                             "read the sensor's status, findings and alerts and change nothing.")
+    ap.add_argument("name", nargs="?", default="monitor", help="a name for the key (default: monitor); making a key "
+                                                               "with a name that exists replaces that key")
+    ap.add_argument("--revoke", action="store_true", help="remove the key with this name")
+    ap.add_argument("--list", action="store_true", help="list the keys (names, when made, when last used)")
+    a = ap.parse_args(argv)
+    conf = load_conf()
+    keys = conf.get("monitor_keys") or []
+    used = {}
+    try:
+        c = db_connect()
+        used = {r[0]: (r[1], r[2]) for r in c.execute("SELECT name, ts, ip FROM monitor_use")}
+        c.close()
+    except sqlite3.Error:
+        pass
+    when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
+    if a.list:
+        if not keys:
+            print("No monitor keys. Make one with: sudo ids-pi monitor-key <name>")
+        for k in keys:
+            u = used.get(k.get("name"))
+            print(f"  {k.get('name')}: made {when(k.get('created') or 0)}, "
+                  + (f"last used {when(u[0])} from {u[1]}" if u else "not used yet"))
+        return 0
+    if not MONITOR_NAME_RE.fullmatch(a.name):
+        print("A name is letters, digits, dots, dashes or underscores (up to 40).", file=sys.stderr)
+        return 2
+    if a.revoke:
+        left = [k for k in keys if k.get("name") != a.name]
+        if len(left) == len(keys):
+            print(f'There is no monitor key called "{a.name}". See them with: sudo ids-pi monitor-key --list',
+                  file=sys.stderr)
+            return 1
+        conf["monitor_keys"] = left
+        save_conf(conf)
+        try:
+            c = db_connect()
+            c.execute("DELETE FROM monitor_use WHERE name=?", (a.name,))
+            c.commit()
+            c.close()
+        except sqlite3.Error:
+            pass
+        print(f'Revoked "{a.name}". The console refuses it from now on (no restart needed).')
+        return 0
+    key = secrets.token_urlsafe(32)
+    replaced = any(k.get("name") == a.name for k in keys)
+    conf["monitor_keys"] = [k for k in keys if k.get("name") != a.name] + [
+        {"name": a.name, "hash": hashlib.sha256(key.encode()).hexdigest(), "created": time.time()}]
+    save_conf(conf)
+    port = SITE.get("console.lan_port", 8443)
+    fp = cert_fingerprint()
+    print(f'Monitor key "{a.name}"' + (" (replaces the old one, which stops working now)" if replaced else "")
+          + ". It's shown this once: copy it now.\n\n"
+          f"  {key}\n\n"
+          f"It reads, and changes nothing. Send it as the header\n"
+          f"  Authorization: Bearer <key>\n"
+          f"with GET requests to https://{SITE.name}:{port}" + " (or the sensor's address):\n  "
+          + ", ".join(MONITOR_API) + "\n"
+          + (f"The console's certificate is self-signed; to pin it, its SHA-256 fingerprint is\n  {fp}\n" if fp else "")
+          + f"What each answer holds: {ids_site.DOCS.rstrip('/')}/api.md\n"
+          f"Revoke it with: sudo ids-pi monitor-key {a.name} --revoke")
+    return 0
+
+
 # ------------------------------------------------------------------ http
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1992,6 +2143,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.server.local_only:
             return self.via_local_tool() or self.via_tailscale()
         return self.session_ok()
+
+    def bearer(self):
+        """The key in an `Authorization: Bearer` header on the HTTPS port (a monitor key), or None."""
+        h = self.headers.get("Authorization") or ""
+        if self.server.local_only or self.server.dev or h[:7].lower() != "bearer ":
+            return None
+        return h[7:].strip()
+
+    def monitor_get(self, route, p, key):
+        """A GET with a monitor key: the listed reads only, whatever else the request carries (a cookie too)."""
+        name = monitor_key_name(key)
+        if not name:
+            return self.send(401, {"error": "unknown or revoked monitor key"}, extra={"WWW-Authenticate": "Bearer"})
+        fn = MONITOR_API.get(route)
+        if not fn:
+            return self.send(403, {"error": "a monitor key reads only " + ", ".join(MONITOR_API)})
+        note_monitor_use(name, self.client_address[0])
+        c = db_connect()
+        try:
+            return self.send(200, fn(c, p))
+        except (ValueError, sqlite3.Error) as e:
+            return self.send(400, {"error": str(e)})
+        finally:
+            c.close()
 
     def user(self):
         if self.server.local_only and self.via_local_tool():
@@ -2037,6 +2212,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         p = dict(urllib.parse.parse_qsl(u.query))
         route = u.path
+        key = self.bearer()
+        if key is not None:
+            return self.monitor_get(route, p, key)
         if route in ("/login", "/login.html"):
             return self.static("login.html")
         if route in ("/app.css", "/favicon.svg"):
@@ -2119,6 +2297,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urllib.parse.urlsplit(self.path).path
+        if self.bearer() is not None:
+            try:
+                self.body()  # read it first: refusing with it unread resets the connection under the answer
+            except (ValueError, json.JSONDecodeError):
+                self.close_connection = True
+            return self.send(403, {"error": "a monitor key is read-only"})
         if not self.same_origin():
             return self.send(403, {"error": "cross-site request"})
         try:
@@ -2298,6 +2482,8 @@ configure(ids_site.load())
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "passwd":
         passwd()
+    elif len(sys.argv) > 1 and sys.argv[1] == "monitor-key":
+        sys.exit(monitor_key_cli(sys.argv[2:]))
     elif len(sys.argv) > 2 and sys.argv[1] == "dev":
         dev(int(sys.argv[2]))
     elif len(sys.argv) > 1 and sys.argv[1] == "demo":

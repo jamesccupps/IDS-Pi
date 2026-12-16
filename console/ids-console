@@ -1,7 +1,9 @@
 #!/bin/sh
-# ids-console helper: `sudo ids-console passwd` sets the password for the home-network login.
+# ids-console helper: `sudo ids-console passwd` sets the password for the home-network login;
+# `sudo ids-console monitor-key [NAME]` makes a read-only key for another program (docs/api.md).
 case "$1" in
   passwd) exec sudo -u idsweb /opt/ids-console/venv/bin/python /opt/ids-console/app.py passwd ;;
+  monitor-key) shift; exec sudo -u idsweb /opt/ids-console/venv/bin/python /opt/ids-console/app.py monitor-key "$@" ;;
   restart) exec systemctl restart ids-console ;;
-  *) echo "usage: sudo ids-console passwd | restart"; exit 1 ;;
+  *) echo "usage: sudo ids-console passwd | monitor-key [NAME] [--revoke] [--list] | restart"; exit 1 ;;
 esac

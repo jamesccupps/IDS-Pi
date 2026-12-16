@@ -6,6 +6,7 @@
   ids-pi status           a short summary
   sudo ids-pi update      install the latest release (your settings and data stay)
   sudo ids-pi passwd      set the console password
+  sudo ids-pi monitor-key a read-only key for another program, such as a monitoring hub (docs/api.md)
   sudo ids-pi alerts      set up phone alerts (ntfy)
   sudo ids-pi uninstall   remove IDS-Pi (your data stays unless you add --purge)
   ids-pi version
@@ -694,6 +695,10 @@ def main():
     u.add_argument("--force", action="store_true", help="reinstall even when up to date")
     u.add_argument("--yes", action="store_true")
     sub.add_parser("passwd", help="set the console password")
+    m = sub.add_parser("monitor-key", help="a read-only key for another program (a monitoring hub)")
+    m.add_argument("name", nargs="?", default="monitor", help="a name for the key (default: monitor)")
+    m.add_argument("--revoke", action="store_true", help="remove the key with this name")
+    m.add_argument("--list", action="store_true", help="list the keys and when each was last used")
     sub.add_parser("alerts", help="set up phone alerts (ntfy)")
     x = sub.add_parser("uninstall", help="remove IDS-Pi")
     x.add_argument("--purge", action="store_true", help="also delete captures, evidence and settings")
@@ -714,6 +719,10 @@ def main():
         if a.cmd == "passwd":
             need_root()
             os.execv("/usr/local/bin/ids-console", ["ids-console", "passwd"])
+        if a.cmd == "monitor-key":
+            need_root()
+            os.execv("/usr/local/bin/ids-console", ["ids-console", "monitor-key", a.name]
+                     + (["--revoke"] if a.revoke else []) + (["--list"] if a.list else []))
         if a.cmd == "alerts":
             need_root()
             os.execv("/usr/local/sbin/ids-notify-setup", ["ids-notify-setup"])

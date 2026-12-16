@@ -4,6 +4,17 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+- **Read-only monitor keys** for another program, such as a monitoring hub or a dashboard. `sudo ids-pi
+  monitor-key NAME` prints a key once and keeps only its hash; `--list` shows when and from where each was last
+  used, and `--revoke` stops it at once. Sent as `Authorization: Bearer <key>` to the console's HTTPS port, it
+  can GET `/api/status`, `/api/findings`, `/api/alerts` and `/api/overview` and nothing else: every other page
+  and every POST is refused, even with a signed-in browser's cookie alongside. The command prints the
+  certificate's fingerprint for pinning. See [reading the sensor from another program](docs/api.md).
+- **`since` on Findings and Alerts** (`?since=<Unix seconds>`): only what changed after that time. Both answers
+  now carry `now` (the sensor's clock); findings also carry `device_mac` and `device_ip`, and `/api/status`
+  carries `sensor`, `version` and `latest`.
+
 ## [0.9.2] — 2026-12-16
 
 ### Added

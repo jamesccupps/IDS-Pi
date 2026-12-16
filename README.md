@@ -50,7 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
   Snooze or "It's normal" on every item, so the same harmless thing never bothers you twice.
 - **Phone alerts through ntfy**, quiet at night for anything but the serious ones.
 - **Optional extras**: Explain (Claude or a local model looks up the addresses and gives a verdict), UniFi (device
-  names, and your block rules checked against the capture), Home Assistant, Tailscale.
+  names, and your block rules checked against the capture), Home Assistant, Tailscale, and read-only keys for
+  another program such as a monitoring hub.
 - **It looks after itself**: a watchdog for the capture, the engines, disk, SSD wear, heat and power; automatic
   security updates; nightly rule and threat-list updates; a nightly settings backup.
 
@@ -102,6 +103,7 @@ The Pi watches a copy of the link between your router and your main switch, and 
 | `sudo ids-pi update` | Install the latest release; settings and data stay |
 | `sudo ids-pi passwd` | The console password |
 | `sudo ids-pi alerts` | Phone alerts through ntfy |
+| `sudo ids-pi monitor-key NAME` | A read-only key for another program, such as a monitoring hub ([what it reads](docs/api.md)) |
 | `sudo ids-pi uninstall` | Remove it (data stays unless `--purge`) |
 
 ## Your data, and security
@@ -110,7 +112,8 @@ The Pi watches a copy of the link between your router and your main switch, and 
   day for the newest release number (`UPDATE_CHECK=no` turns that off). Phone alerts go to the ntfy server you
   choose. Explain, when you turn it on, sends the item to Anthropic or your own local model.
 - The console has a password (or Tailscale identity), HTTPS and hardened cookies. Don't expose it to the internet.
-- Keys and tokens are stored on the Pi, readable only by root or the console.
+- Keys and tokens are stored on the Pi, readable only by root or the console. A monitor key for another program
+  is kept only as a hash, can read four pages and change nothing, and stops working when you revoke it.
 - It records everyone's traffic on your network: protect the Pi and its backups, and tell the people who use your
   network.
 
@@ -135,6 +138,7 @@ Any computer with Python 3.11 or newer runs it, with nothing to install. The pic
 - [Troubleshooting and FAQ](docs/troubleshooting.md)
 - [Updating, backups and uninstalling](docs/updating.md)
 - [Home Assistant](docs/home-assistant.md)
+- [Reading the sensor from another program](docs/api.md): read-only monitor keys and the JSON they get
 - [Design notes](docs/design.md): how it works and why
 
 ## Limits
