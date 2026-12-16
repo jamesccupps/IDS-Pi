@@ -1,0 +1,468 @@
+{
+ "health": {
+  "services": {
+   "suricata": "active",
+   "zeek": "active",
+   "pcap-ring": "active",
+   "capture-nic": "active",
+   "ids-console": "active",
+   "ids-decoy": "active"
+  },
+  "link": {
+   "carrier": true,
+   "speed": 1000
+  },
+  "tx_packets": 0,
+  "suricata": {
+   "ts": 1797454932.0295227,
+   "uptime": 518400,
+   "kernel_packets": 81400000,
+   "kernel_drops": 1210,
+   "rules": 64812
+  },
+  "zeek_loss": 0.02,
+  "zeek_workers": 2,
+  "disk": {
+   "total": 256000000000.0,
+   "free": 92000000000.0
+  },
+  "pcap": {
+   "files": 330,
+   "bytes": 118000000000.0,
+   "oldest": 1797247602.0295227,
+   "newest": 1797454902.0295227,
+   "starts_bytes": 31000000000.0,
+   "starts_oldest": 1796850162.0295227,
+   "budget": 120000000000.0,
+   "starts_budget": 80000000000.0,
+   "evidence": 2,
+   "evidence_bytes": 2048
+  },
+  "intel": {
+   "indicators": 141066,
+   "updated": 1797444162.0295227
+  },
+  "analyzer": {
+   "last": 1797453462.0295227,
+   "since": 1796677362.0295227
+  },
+  "load": [
+   0.8,
+   0.9,
+   1.0
+  ],
+  "mem": {
+   "total": 8000000000.0,
+   "avail": 3900000000.0
+  },
+  "temp": 54.0,
+  "db_oldest": 1797282162.0295227,
+  "unifi": {
+   "configured": true,
+   "last_run": 1797454562.0295227,
+   "error": null
+  },
+  "backup": {
+   "last": 1797436962.0295227,
+   "size": "412K"
+  },
+  "ssd": {
+   "warning": 0,
+   "temp": 41,
+   "spare": 100,
+   "spare_min": 10,
+   "used": 3,
+   "written_gb": 4120,
+   "media_errors": 0,
+   "model": "Example NVMe 256GB",
+   "ts": 1797454842.0295227
+  }
+ },
+ "hours": 24.0,
+ "top_devices": [
+  {
+   "mac": "02:00:00:00:28:10",
+   "ip": "192.168.60.10",
+   "name": "Living room TV",
+   "net": "IoT",
+   "up": 146542336,
+   "down": 10029435129,
+   "n": 1356
+  },
+  {
+   "mac": "02:00:00:00:01:21",
+   "ip": "192.168.1.21",
+   "name": "Laptop",
+   "net": "LAN",
+   "up": 382805100,
+   "down": 6866048447,
+   "n": 2293
+  },
+  {
+   "mac": "02:00:00:00:01:20",
+   "ip": "192.168.1.20",
+   "name": "Office PC",
+   "net": "LAN",
+   "up": 347984818,
+   "down": 6463594551,
+   "n": 2109
+  }
+ ],
+ "top_dests": [
+  {
+   "dest": "rr3---sn-example.googlevideo.com",
+   "b": 9785407908,
+   "n": 798,
+   "devs": 4,
+   "cc": "US",
+   "app": "YouTube"
+  },
+  {
+   "dest": "api.netflix.com",
+   "b": 7411223270,
+   "n": 192,
+   "devs": 1,
+   "cc": "US",
+   "app": "Netflix"
+  },
+  {
+   "dest": "github.com",
+   "b": 6191746945,
+   "n": 1137,
+   "devs": 2,
+   "cc": "US",
+   "app": "GitHub"
+  }
+ ],
+ "apps": [
+  {
+   "app": "YouTube",
+   "kind": "video",
+   "b": 15838839686,
+   "up": 128332706,
+   "down": 15710506980,
+   "n": 2716,
+   "devs": 6
+  },
+  {
+   "app": "Netflix",
+   "kind": "video",
+   "b": 7411223270,
+   "up": 125862335,
+   "down": 7285360935,
+   "n": 192,
+   "devs": 1
+  },
+  {
+   "app": "GitHub",
+   "kind": "work",
+   "b": 6191746945,
+   "up": 238143568,
+   "down": 5953603377,
+   "n": 1137,
+   "devs": 2
+  }
+ ],
+ "internet": {
+  "up": 3628153887,
+  "down": 34000389474,
+  "n": 13411
+ },
+ "dns_count": 4518,
+ "alert_counts": {
+  "1": 3,
+  "2": 7,
+  "3": 9,
+  "4": 127
+ },
+ "hourly": [
+  {
+   "hour": 1797368400,
+   "up": 57569349,
+   "down": 1117941652,
+   "local": 58654990
+  },
+  {
+   "hour": 1797372000,
+   "up": 75079063,
+   "down": 1280316360,
+   "local": 47835044
+  },
+  {
+   "hour": 1797375600,
+   "up": 120667091,
+   "down": 2266825090,
+   "local": 44576398
+  }
+ ],
+ "countries": [
+  {
+   "cc": "US",
+   "b": 36091327989,
+   "n": 7908
+  },
+  {
+   "cc": "GB",
+   "b": 1147714108,
+   "n": 1861
+  },
+  {
+   "cc": "NL",
+   "b": 251289721,
+   "n": 592
+  }
+ ],
+ "long_running": [
+  {
+   "uid": "CjTsQ4xDSpJtoas4yW",
+   "ts": 1797449555.593885,
+   "orig_h": "192.168.60.10",
+   "orig_p": 51000,
+   "resp_h": "203.0.113.20",
+   "resp_p": 443,
+   "proto": "tcp",
+   "service": "ssl",
+   "duration": 5400.0,
+   "orig_bytes": 120000000,
+   "resp_bytes": 2400000000,
+   "orig_mac": "02:00:00:00:28:10",
+   "local_orig": 1,
+   "local_resp": 0,
+   "host": "api.netflix.com",
+   "cc": "US",
+   "seen": 1797454655.593885,
+   "orig_name": "Living room TV",
+   "resp_name": "",
+   "app": "Netflix"
+  },
+  {
+   "uid": "C3b2UtXpsQrwb3n2oj",
+   "ts": 1797449555.593885,
+   "orig_h": "192.168.60.12",
+   "orig_p": 51000,
+   "resp_h": "192.0.2.50",
+   "resp_p": 443,
+   "proto": "tcp",
+   "service": "ssl",
+   "duration": 5400.0,
+   "orig_bytes": 19000000,
+   "resp_bytes": 380000000,
+   "orig_mac": "02:00:00:00:28:12",
+   "local_orig": 1,
+   "local_resp": 0,
+   "host": "events.example-cameras.com",
+   "cc": "US",
+   "seen": 1797454655.593885,
+   "orig_name": "Porch camera",
+   "resp_name": "",
+   "app": "Other"
+  },
+  {
+   "uid": "CVDV9FXJavrfhZCvJH",
+   "ts": 1797449555.593885,
+   "orig_h": "192.168.1.20",
+   "orig_p": 51000,
+   "resp_h": "198.51.100.30",
+   "resp_p": 443,
+   "proto": "tcp",
+   "service": "ssl",
+   "duration": 5400.0,
+   "orig_bytes": 205000,
+   "resp_bytes": 4100000,
+   "orig_mac": "02:00:00:00:01:20",
+   "local_orig": 1,
+   "local_resp": 0,
+   "host": "outlook.office.com",
+   "cc": "US",
+   "seen": 1797454655.593885,
+   "orig_name": "Office PC",
+   "resp_name": "",
+   "app": "Microsoft 365"
+  }
+ ],
+ "udm": {
+  "threats": 1,
+  "firewall": 1,
+  "latest": [
+   {
+    "id": "demo2",
+    "ts": 1797444156.3395705,
+    "event": "BLOCKED_BY_FIREWALL",
+    "severity": "LOW",
+    "title": "Blocked by firewall",
+    "src": "192.168.60.10",
+    "src_name": "Living room TV",
+    "src_mac": "02:00:00:00:28:10",
+    "dst": "203.0.113.120",
+    "policy": "TV: no internet",
+    "src_label": "Living room TV",
+    "dst_label": "",
+    "verify": {
+     "verdict": "confirmed",
+     "summary": "The capture confirms it: 1 attempt on 443/tcp, nothing came back (S0). The block held.",
+     "n": 1,
+     "ports": [
+      "443/tcp"
+     ],
+     "name": null,
+     "cc": "US",
+     "bytes_in": 0,
+     "bytes_out": 0,
+     "alerts": [],
+     "first": 1797443555.593885,
+     "last": 1797443555.593885,
+     "pcap": {
+      "ts": 1797443256.3395705,
+      "end": 1797444276.3395705,
+      "a": "192.168.60.10",
+      "b": "203.0.113.120"
+     }
+    }
+   },
+   {
+    "id": "demo1",
+    "ts": 1797436956.3395705,
+    "event": "THREAT_BLOCKED",
+    "severity": "HIGH",
+    "title": "Threat blocked",
+    "src": "192.168.60.13",
+    "src_name": "Smart plug",
+    "src_mac": "02:00:00:00:28:13",
+    "dst": "192.0.2.66",
+    "policy": null,
+    "src_label": "Smart plug",
+    "dst_label": "",
+    "verify": {
+     "verdict": "data",
+     "summary": "3 of 3 connections exchanged data first (1.8 KB out, 2.7 KB back) on 443/tcp: the gateway acted on what it saw in that traffic and blocked after it.",
+     "n": 3,
+     "ports": [
+      "443/tcp"
+     ],
+     "name": null,
+     "cc": "RU",
+     "bytes_in": 2700,
+     "bytes_out": 1800,
+     "alerts": [],
+     "first": 1797436324.6806889,
+     "last": 1797436865.6761577,
+     "pcap": {
+      "ts": 1797436056.3395705,
+      "end": 1797437076.3395705,
+      "a": "192.168.60.13",
+      "b": "192.0.2.66"
+     }
+    }
+   }
+  ],
+  "checked": 2,
+  "confirmed": 2
+ },
+ "model": {
+  "devices": 12,
+  "ready": 12,
+  "forest": 12,
+  "flagged_24h": 0,
+  "need": 36,
+  "need_forest": 72
+ },
+ "notify": {
+  "configured": true,
+  "sent_24h": 3,
+  "sent": [
+   1797451356.3395705,
+   1797447756.3395705,
+   1797434956.3395705
+  ],
+  "last_sent": 1797451356.3395705,
+  "last_run": 1797454896.3395705,
+  "error": null
+ },
+ "attention": [
+  {
+   "type": "finding",
+   "severity": "high",
+   "title": "Something touched the decoy",
+   "detail": "Laptop (192.168.1.21) connected to the decoy on port 445 (file sharing (SMB)), 139 (NetBIOS). Nothing legitimate uses it: a scan or something probing your network",
+   "n": 1,
+   "ts": 1797450636.3395705,
+   "key": "decoy|192.168.1.21",
+   "device": "192.168.1.21",
+   "acked": false,
+   "snoozed_until": null,
+   "normal": null,
+   "any_device": false
+  },
+  {
+   "type": "notice",
+   "severity": "high",
+   "n": 1,
+   "ts": 1797447755.593885,
+   "key": "notice|DomainIntel::Malicious_Domain|192.168.60.13",
+   "title": "Lookup of a known-bad domain",
+   "detail": "Smart plug: DNS lookup of cdn.bad-example.test, on the malicious-domain list (as bad-example.test)",
+   "acked": false,
+   "snoozed_until": null,
+   "normal": null,
+   "any_device": false
+  },
+  {
+   "type": "alert",
+   "severity": "high",
+   "title": "ET MALWARE Possible Botnet Check-in to Example C2 (demo)",
+   "detail": "Smart plug → 192.0.2.66",
+   "n": 3,
+   "ts": 1797438517.6507263,
+   "sig_id": 9000001,
+   "key": "alert|9000001",
+   "acked": false,
+   "snoozed_until": null,
+   "normal": null,
+   "any_device": false
+  }
+ ],
+ "attention_acked": [
+  {
+   "type": "finding",
+   "severity": "medium",
+   "title": "New device",
+   "detail": "New device on Guest: Guest phone (192.168.50.20)",
+   "n": 1,
+   "ts": 1797437676.3395705,
+   "key": "new_device|02:00:00:00:32:20",
+   "device": "02:00:00:00:32:20",
+   "acked": true,
+   "snoozed_until": null,
+   "normal": null,
+   "any_device": false
+  },
+  {
+   "type": "finding",
+   "severity": "medium",
+   "title": "Regular check-ins to a bare IP",
+   "detail": "Smart plug (192.168.60.13) checks in with bare IP 192.0.2.66 (Example Hosting) every 270 s (400x in 24 h), no other device does",
+   "n": 1,
+   "ts": 1797433356.3395705,
+   "key": "beacon|02:00:00:00:28:13|192.0.2.66",
+   "device": "02:00:00:00:28:13",
+   "acked": true,
+   "snoozed_until": 1797483761.9333324,
+   "normal": null,
+   "any_device": true
+  },
+  {
+   "type": "notice",
+   "severity": "low",
+   "n": 1,
+   "ts": 1797444155.593885,
+   "key": "notice|Scan::Address_Scan|192.168.60.10",
+   "title": "Possible scan: one port on many addresses",
+   "detail": "Living room TV: 192.168.60.10 scanned at least 25 unique hosts on port 443/tcp in 0m5s — retrying against your UniFi rule \"TV: no internet\" (nothing answered, checked in the capture), not a scan",
+   "blocked": "TV: no internet",
+   "acked": true,
+   "snoozed_until": null,
+   "normal": null,
+   "any_device": false
+  }
+ ]
+}

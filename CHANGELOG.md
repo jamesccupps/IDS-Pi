@@ -13,7 +13,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   certificate's fingerprint for pinning. See [reading the sensor from another program](docs/api.md).
 - **`since` on Findings and Alerts** (`?since=<Unix seconds>`): only what changed after that time. Both answers
   now carry `now` (the sensor's clock); findings also carry `device_mac` and `device_ip`, and `/api/status`
-  carries `sensor`, `version` and `latest`.
+  carries `sensor`, `version` and `latest`. Whole example answers are in `docs/examples/`
+  (`tools/api-examples.py` writes them from the demo; a test keeps their fields in step with the pages).
 
 ## [0.9.2] — 2026-12-16
 

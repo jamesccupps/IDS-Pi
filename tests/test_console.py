@@ -1,7 +1,7 @@
 """The console: who the loopback port lets in, what the page is told is switched on, plain titles for Zeek's notices,
 slow answers that are kept, the Help page's test name, read-only monitor keys, and a demo-mode smoke test.
 """
-import contextlib, hashlib, io, json, os, sqlite3, subprocess, sys, threading, time, unittest
+import contextlib, hashlib, io, json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest
 import urllib.error, urllib.request
 from unittest import mock
 
@@ -362,6 +362,33 @@ class MonitorKey(unittest.TestCase):
         self.assertEqual([g["sig_id"] for g in body["groups"]], [9002])
         self.assertEqual([e["sig_id"] for e in body["events"]], [9002])
         self.assertEqual(self.call("/api/alerts?since=soon", self.key)[0], 400)
+
+
+def fields(v):
+    """Every field name in an answer, nested, without the values (lists by their first item)."""
+    if isinstance(v, dict):
+        return {k: fields(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [fields(v[0])] if v and isinstance(v[0], (dict, list)) else []
+    return None
+
+
+class ApiExamples(unittest.TestCase):
+    """docs/examples/ (what a monitor key's pages answer; programs test against them) still has every field the
+    pages send, and no field they stopped sending. tools/api-examples.py writes them again."""
+
+    def test_examples_match_the_pages(self):
+        out = tempfile.mkdtemp(prefix="ids-examples-test-")
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        r = subprocess.run([sys.executable, os.path.join(REPO, "tools", "api-examples.py"), out], capture_output=True,
+                           text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        for name in ("status", "findings", "alerts", "overview"):
+            with open(os.path.join(out, name + ".json"), encoding="utf-8") as f:
+                now = json.load(f)
+            with open(os.path.join(REPO, "docs", "examples", name + ".json"), encoding="utf-8") as f:
+                kept = json.load(f)
+            self.assertEqual(fields(kept), fields(now), f"docs/examples/{name}.json: run tools/api-examples.py")
 
 
 OUT = "198.51.100.7"

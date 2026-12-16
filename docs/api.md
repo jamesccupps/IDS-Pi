@@ -59,6 +59,14 @@ A key never gets more than these four pages, even when the request also carries 
 
 All times are Unix seconds (with a fraction), from the sensor's clock. Byte counts are bytes.
 
+**Whole example answers** are in [examples/](examples/): [status](examples/status.json),
+[findings](examples/findings.json), [alerts](examples/alerts.json) and [overview](examples/overview.json). They
+come from the demo's made-up data, with one finding acknowledged and one snoozed, and with long lists cut to a few
+items; every field is as the sensor sends it. The findings example has a device known by its MAC, one known only
+by its IP, an open finding, an acknowledged one and a snoozed one. `python3 tools/api-examples.py` writes them
+again, and a test checks that they still have exactly the fields the pages send. The shorter samples below leave
+fields out.
+
 ## Reading only what's new: `since`
 
 `/api/findings` and `/api/alerts` take `since=<Unix seconds>`. With it, the list holds only findings whose `last`

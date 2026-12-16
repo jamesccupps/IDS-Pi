@@ -1,0 +1,192 @@
+{
+ "services": {
+  "suricata": "active",
+  "zeek": "active",
+  "pcap-ring": "active",
+  "capture-nic": "active",
+  "ids-console": "active",
+  "ids-decoy": "active"
+ },
+ "link": {
+  "carrier": true,
+  "speed": 1000
+ },
+ "tx_packets": 0,
+ "suricata": {
+  "ts": 1797454932.0002446,
+  "uptime": 518400,
+  "kernel_packets": 81400000,
+  "kernel_drops": 1210,
+  "rules": 64812
+ },
+ "zeek_loss": 0.02,
+ "zeek_workers": 2,
+ "disk": {
+  "total": 256000000000.0,
+  "free": 92000000000.0
+ },
+ "pcap": {
+  "files": 330,
+  "bytes": 118000000000.0,
+  "oldest": 1797247602.0002446,
+  "newest": 1797454902.0002446,
+  "starts_bytes": 31000000000.0,
+  "starts_oldest": 1796850162.0002446,
+  "budget": 120000000000.0,
+  "starts_budget": 80000000000.0,
+  "evidence": 2,
+  "evidence_bytes": 2048
+ },
+ "intel": {
+  "indicators": 141066,
+  "updated": 1797444162.0002446
+ },
+ "analyzer": {
+  "last": 1797453462.0002446,
+  "since": 1796677362.0002446
+ },
+ "load": [
+  0.8,
+  0.9,
+  1.0
+ ],
+ "mem": {
+  "total": 8000000000.0,
+  "avail": 3900000000.0
+ },
+ "temp": 54.0,
+ "db_oldest": 1797282162.0002446,
+ "unifi": {
+  "configured": true,
+  "last_run": 1797454562.0002446,
+  "error": null
+ },
+ "backup": {
+  "last": 1797436962.0002446,
+  "size": "412K"
+ },
+ "ssd": {
+  "warning": 0,
+  "temp": 41,
+  "spare": 100,
+  "spare_min": 10,
+  "used": 3,
+  "written_gb": 4120,
+  "media_errors": 0,
+  "model": "Example NVMe 256GB",
+  "ts": 1797454842.0002446
+ },
+ "timers": {
+  "suricata-update.timer": {
+   "last": 1797453162.0002568,
+   "next": 1797456762.000257
+  },
+  "ids-intel-update.timer": {
+   "last": 1797453162.0002582,
+   "next": 1797456762.000259
+  },
+  "ids-analyze.timer": {
+   "last": 1797453162.0002594,
+   "next": 1797456762.0002594
+  },
+  "ids-report.timer": {
+   "last": 1797453162.0002596,
+   "next": 1797456762.0002596
+  },
+  "pcap-prune.timer": {
+   "last": 1797453162.00026,
+   "next": 1797456762.00026
+  },
+  "ids-evidence.timer": {
+   "last": 1797453162.0002604,
+   "next": 1797456762.0002604
+  }
+ },
+ "counts": {
+  "conn": 26516,
+  "dns": 8825,
+  "alerts": 185,
+  "notices": 3,
+  "intel": 1
+ },
+ "notices": [
+  {
+   "ts": 1797447755.593885,
+   "note": "DomainIntel::Malicious_Domain",
+   "msg": "DNS lookup of cdn.bad-example.test, on the malicious-domain list (as bad-example.test)",
+   "src": "192.168.60.13",
+   "dst": "192.168.1.1",
+   "port": 53,
+   "uid": "CDY3abSheWA9D66D2L"
+  },
+  {
+   "ts": 1797444155.593885,
+   "note": "Scan::Address_Scan",
+   "msg": "192.168.60.10 scanned at least 25 unique hosts on port 443/tcp in 0m5s",
+   "src": "192.168.60.10",
+   "dst": null,
+   "port": 443,
+   "uid": null
+  },
+  {
+   "ts": 1797382955.593885,
+   "note": "SSL::Invalid_Server_Cert",
+   "msg": "SSL certificate validation failed with (self signed certificate)",
+   "src": "192.168.1.50",
+   "dst": "192.168.1.20",
+   "port": 443,
+   "uid": null
+  }
+ ],
+ "intel_hits": [
+  {
+   "ts": 1797440555.593885,
+   "uid": "C5guCyTiymhyeV986o",
+   "orig_h": "192.168.1.21",
+   "resp_h": "198.51.100.66",
+   "indicator": "198.51.100.66",
+   "itype": "Intel::ADDR",
+   "seen_where": "Conn::IN_RESP",
+   "sources": "Tor exit list"
+  }
+ ],
+ "muted": [],
+ "model": {
+  "devices": 12,
+  "ready": 12,
+  "forest": 12,
+  "flagged_24h": 0,
+  "need": 36,
+  "need_forest": 72
+ },
+ "notify": {
+  "configured": true,
+  "sent_24h": 3,
+  "sent": [
+   1797451356.3395705,
+   1797447756.3395705,
+   1797434956.3395705
+  ],
+  "last_sent": 1797451356.3395705,
+  "last_run": 1797454896.3395705,
+  "error": null
+ },
+ "sensor_events": [
+  {
+   "first": 1797422556.3395705,
+   "last": 1797422556.3395705,
+   "n": 1,
+   "severity": "info",
+   "kind": "sensor",
+   "detail": "Suricata dropped 2.3% of packets for a few minutes (4,120 of 179,000) during a burst, then kept up again. The biggest transfer then: NAS (192.168.1.40) ↔ s3.amazonaws.com, 1,830 MB."
+  }
+ ],
+ "sizes": {
+  "Console database": 16146432,
+  "Analysis database": 2043904
+ },
+ "sensor": "ids-pi",
+ "version": "0.9.2",
+ "latest": null,
+ "now": 1797454962.0034063
+}
