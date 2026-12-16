@@ -107,6 +107,22 @@ class Publishing(unittest.TestCase):
         prio = {m["body"]["title"]: m["body"]["priority"] for m in sent}
         self.assertEqual(prio, {"Something touched the decoy": 4, "New device": 2})
 
+    def test_a_zeek_notice_goes_out_under_a_plain_title(self):
+        now = time.time()
+        self.a.execute("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?)", (
+            "notice|SSL::Old_Version|x", now - 5, now - 5, 1, "medium", "notice", PC,
+            "Zeek notice SSL::Old_Version from pc (192.168.1.20): TLS 1.0 to 198.51.100.7"))
+        self.a.execute("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?)", (
+            "notice|Foo::Bar_Baz|x", now - 5, now - 5, 1, "medium", "notice", TV,
+            "Zeek notice Foo::Bar_Baz from tv (192.168.60.10): something new"))
+        self.a.commit()
+        json.dump({"cursor": now - 60}, open(nt.STATE, "w"))
+        with mock.patch.dict(nt.NCONF, {"quiet_hours": [24, 0]}):
+            sent = {m["body"]["title"]: m["body"]["message"] for m in self.run_main()}
+        self.assertEqual(set(sent), {"Old TLS version", "Zeek notice: Foo: Bar Baz"})
+        self.assertTrue(sent["Old TLS version"].startswith("pc (192.168.1.20): TLS 1.0"), sent)
+        self.assertNotIn("Zeek notice", sent["Old TLS version"])
+
     def test_sensor_ok_clears_the_problem_alert(self):
         now = time.time()
         self.a.execute("INSERT INTO findings VALUES(?,?,?,?,?,?,?,?)", ("sensor|link|ok|1", now - 5, now - 5, 1, "low",

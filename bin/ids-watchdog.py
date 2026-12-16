@@ -2,7 +2,8 @@
 """ids-watchdog: is the sensor still seeing? Runs every 5 minutes (ids-watchdog.timer).
 
 Checks the capture link, that packets still arrive, the engines and services, Suricata drops, Zeek capture loss,
-disk, temperature and power, and how fresh the rules, threat intel and analysis are. A new problem becomes a
+disk, an NVMe drive's own health log (wear, spare blocks, data errors), temperature and power, and how fresh the
+rules, threat intel and analysis are. A new problem becomes a
 finding (kind "sensor", like ids-analyze's, so the console and phone alerts see it); when it clears, a "sensor_ok"
 finding says so. State between runs: /var/lib/ids-analyze/watchdog.json.
 
@@ -12,7 +13,7 @@ Short spikes don't page: Suricata drops and Zeek capture loss alert only when th
 reloads the rules at 04:20); one that is starting has to still be starting at the next check before it alerts. A
 service that is down (failed, inactive) alerts at once.
 """
-import importlib.util, json, os, re, sqlite3, subprocess, sys, time
+import array, glob, importlib.util, json, os, re, sqlite3, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
@@ -26,6 +27,8 @@ EVE = SITE.path("eve")
 ZEEK_LOSS = SITE.path("zeek_logs", "current", "capture_loss.log")
 RULES = SITE.path("suricata_rules")
 INTEL = SITE.path("zeek_intel", "feeds.intel")
+# The SSD, when it's an NVMe drive: full packet capture writes tens of GB a day, so its wear is worth watching.
+NVME = next(iter(sorted(glob.glob("/dev/nvme[0-9]"))), "/dev/nvme0")
 ZEEKCTL = SITE.path("zeek", "bin", "zeekctl")
 
 spec = importlib.util.spec_from_file_location("ids_analyze", os.path.join(HERE, "ids-analyze.py"))
@@ -129,6 +132,64 @@ def last_json_line(path, needle, max_bytes=2_000_000):
     return None
 
 
+def nvme_health(dev=NVME):
+    """The SSD's own health log (NVMe "SMART / Health Information", log page 2), read straight from the drive with
+    the kernel's admin-command ioctl, so no extra package is needed. Reading it changes nothing on the drive.
+    {} when there is no NVMe drive (an SD card, a USB drive) or it can't be read."""
+    try:
+        import fcntl  # Linux only: the tests also load this file on other systems
+        buf = array.array("B", bytes(512))
+        # struct nvme_admin_cmd (72 bytes): opcode, flags, rsvd, nsid, cdw2, cdw3, metadata, addr, metadata_len,
+        # data_len, cdw10..cdw15, timeout_ms, result. Opcode 2 = Get Log Page; cdw10 = (dwords - 1) << 16 | page.
+        cmd = bytearray(struct.pack("<BBHIIIQQIIIIIIIIII", 0x02, 0, 0, 0xFFFFFFFF, 0, 0, 0, buf.buffer_info()[0], 0,
+                                    512, (127 << 16) | 0x02, 0, 0, 0, 0, 0, 5000, 0))
+        fd = os.open(dev, os.O_RDONLY)
+        try:
+            fcntl.ioctl(fd, 0xC0484E41, cmd)  # NVME_IOCTL_ADMIN_CMD
+        finally:
+            os.close(fd)
+        d = bytes(buf)
+    except (ImportError, OSError, ValueError):
+        return {}
+
+    def u(off):
+        return int.from_bytes(d[off:off + 16], "little")
+    return {"warning": d[0], "temp": int.from_bytes(d[1:3], "little") - 273, "spare": d[3], "spare_min": d[4],
+            "used": d[5], "written_gb": round(u(48) * 512000 / 1e9), "power_cycles": u(112), "hours": u(128),
+            "unsafe_shutdowns": u(144), "media_errors": u(160),
+            "model": read(f"/sys/class/nvme/{os.path.basename(dev)}/model", "")}
+
+
+def ssd_checks(h, prev, now):
+    """({check: problem or None}, values to remember) from the SSD's health log."""
+    res, mem = {}, {"ssd": dict(h, ts=now)}
+    w, used, spare = h.get("warning", 0), h.get("used", 0), h.get("spare", 100)
+    said = [t for bit, t in ((0x01, "its spare blocks are nearly used up"), (0x04, "it reports that it's no longer reliable"),
+                             (0x08, "it has switched itself to read-only"), (0x10, "its power-loss protection failed"))
+            if w & bit]
+    if said or spare <= h.get("spare_min", 10):
+        res["ssd"] = ("high", "The SSD reports a problem: " + (", ".join(said) or f"only {spare}% of its spare blocks are left")
+                      + ". Plan to replace it before it fails.")
+    elif used >= 90:
+        res["ssd"] = ("high" if used >= 100 else "medium",
+                      f"The SSD has used {used}% of the writing it's rated for ({h.get('written_gb', 0):,} GB written). "
+                      "It can keep working past 100%, but plan to replace it.")
+    elif w & 0x02:
+        res["ssd"] = ("medium", f"The SSD says it's running too hot ({h.get('temp', '?')} °C). Check the Pi's fan and that "
+                                "air can move around it.")
+    else:
+        res["ssd"] = None
+    errs, was = h.get("media_errors", 0), (prev.get("ssd") or {}).get("media_errors")
+    at = prev.get("ssd_err_at", 0)
+    if was is not None and errs > was:
+        at = now
+    mem["ssd_err_at"] = at
+    # a data error is said once and stays a problem for a day, then clears if no more come
+    res["ssd-errors"] = ("medium", f"The SSD logged data errors it couldn't correct ({errs} in all). One can be a fluke; "
+                                   "more mean it's failing.") if at and now - at < 86400 else None
+    return res, mem
+
+
 def checks(prev, now):
     """{check: (severity, message) or None}, {check: info message} for short spikes, plus values to remember."""
     res, brief, mem = {}, {}, {}
@@ -194,6 +255,11 @@ def checks(prev, now):
     free = s.f_bavail / s.f_blocks
     res["disk"] = None if free >= 0.10 else (("high" if free < 0.05 else "medium"),
                                               f"Only {free:.0%} of the disk is free ({s.f_bavail * s.f_frsize / 1e9:.0f} GB).")
+    ssd = nvme_health()
+    if ssd:
+        r, m = ssd_checks(ssd, prev, now)
+        res.update(r)
+        mem.update(m)
     temp = int(read("/sys/class/thermal/thermal_zone0/temp", "0") or 0) / 1000
     res["temp"] = None if temp < 80 else ("medium", f"The Pi is at {temp:.0f} °C (it slows itself down above 80-85 °C).")
     try:
@@ -225,7 +291,8 @@ def ok_text(name):
     fixed = {"link": "the capture port has its link again", "traffic": "packets arrive on the mirror again",
              "drops": "Suricata keeps up with the traffic again", "zeek-loss": "Zeek's capture loss is under 2% again",
              "disk": "there's enough disk space again", "temp": "the Pi has cooled down",
-             "power": "the Pi's power supply is steady again", "svc-zeek": "Zeek is running again"}
+             "power": "the Pi's power supply is steady again", "svc-zeek": "Zeek is running again",
+             "ssd": "the SSD reports healthy again", "ssd-errors": "the SSD has logged no new data errors for a day"}
     if name in fixed:
         return fixed[name]
     if name.startswith("svc-"):

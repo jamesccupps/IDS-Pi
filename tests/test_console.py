@@ -1,5 +1,6 @@
-"""The console: who the loopback port lets in, what the page is told is switched on, and a demo-mode smoke test."""
-import json, os, subprocess, sys, threading, unittest, urllib.error, urllib.request
+"""The console: who the loopback port lets in, what the page is told is switched on, plain titles for Zeek's notices,
+slow answers that are kept, the Help page's test name, and a demo-mode smoke test."""
+import json, os, sqlite3, subprocess, sys, threading, time, unittest, urllib.error, urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,7 +90,7 @@ class Demo(unittest.TestCase):
             "demo.patch(app)\n"
             "c = app.db_connect()\n"
             "pages = [app.q_overview, app.q_devices, app.q_alerts, app.q_findings, app.q_insights, app.q_evidence,\n"
-            "         app.q_status, app.q_capture, app.q_reports, app.q_conns, app.q_dns, app.q_rates]\n"
+            "         app.q_status, app.q_capture, app.q_reports, app.q_conns, app.q_dns, app.q_rates, app.q_help]\n"
             "out = {f.__name__: len(f(c, {})) for f in pages}\n"
             "out['device'] = len(app.q_device(c, {'mac': '02:00:00:00:01:40'})['dests'])\n"
             "out['attention'] = len(app.q_overview(c, {})['attention'])\n"
@@ -100,6 +101,107 @@ class Demo(unittest.TestCase):
         out = eval(r.stdout.strip().splitlines()[-1])
         self.assertGreater(out["attention"], 5)
         self.assertGreater(out["device"], 0)
+
+
+class PlainTitles(unittest.TestCase):
+    """Zeek's notices are shown under what they mean, not under Zeek's own names."""
+
+    def test_a_known_notice(self):
+        title, detail = app.finding_title(
+            "notice", "Zeek notice DomainIntel::Malicious_Domain from pc (192.168.1.20): DNS lookup of x.test")
+        self.assertEqual(title, "Lookup of a known-bad domain")
+        self.assertEqual(detail, "pc (192.168.1.20): DNS lookup of x.test")
+
+    def test_an_unknown_notice_keeps_zeeks_name_readable(self):
+        self.assertEqual(app.finding_title("notice", "Zeek notice Foo::Bar_Baz from tv (192.168.60.10): something"),
+                         ("Zeek notice: Foo: Bar Baz", "tv (192.168.60.10): something"))
+
+    def test_a_notice_about_the_sensor_itself(self):
+        self.assertEqual(app.finding_title("notice", "Zeek notice PacketFilter::Dropped_Packets from : 12 dropped"),
+                         ("Packets dropped before Zeek saw them", "12 dropped"))
+        self.assertEqual(app.finding_title("notice", "Zeek notice CaptureLoss::Too_Much_Loss from  (1x), e.g. ")[1],
+                         "Seen 1 time this hour, by the sensor itself.")
+
+    def test_other_kinds_and_text_in_another_shape(self):
+        self.assertEqual(app.finding_title("new_device", "New device on LAN: pc"), ("New device", "New device on LAN: pc"))
+        self.assertEqual(app.finding_title("some_new_kind", "x"), ("Some new kind", "x"))
+        self.assertEqual(app.finding_title("notice", "not in the usual shape"), ("Zeek notice", "not in the usual shape"))
+
+
+class SlowAnswersAreKept(unittest.TestCase):
+    """cached_bg: a slow query's last answer is returned at once while the next one is worked out."""
+
+    def setUp(self):
+        app._cache.pop("t", None)
+        self.calls = 0
+
+    def build(self):
+        self.calls += 1
+        return self.calls
+
+    def wait_for_refresh(self):
+        for _ in range(200):
+            if "t" not in app._refreshing:
+                return
+            time.sleep(0.02)
+        self.fail("the refresh never finished")
+
+    def test_waits_once_then_reuses_then_refreshes_behind(self):
+        self.assertEqual(app.cached_bg("t", 300, self.build), 1)   # nothing kept: built now
+        self.assertEqual(app.cached_bg("t", 300, self.build), 1)   # fresh: not built again
+        self.assertEqual(self.calls, 1)
+        app._cache["t"] = (time.time() - 400, 1)                    # now older than the 300 s
+        self.assertEqual(app.cached_bg("t", 300, self.build), 1)   # the old answer, at once
+        self.wait_for_refresh()
+        self.assertEqual(app.cached_bg("t", 300, self.build), 2)   # and the new one arrived behind it
+        self.assertEqual(self.calls, 2)
+
+    def test_a_failed_refresh_keeps_the_old_answer(self):
+        app._cache["t"] = (time.time() - 400, "old")
+
+        def boom():
+            raise sqlite3.OperationalError("database is locked")
+        with mock.patch("sys.stderr"):
+            self.assertEqual(app.cached_bg("t", 300, boom), "old")
+            self.wait_for_refresh()
+        self.assertEqual(app._cache["t"][1], "old")
+
+    def test_an_answer_past_keeping_is_built_again(self):
+        app._cache["t"] = (time.time() - 7 * 3600, "ancient")
+        self.assertEqual(app.cached_bg("t", 300, self.build), 1)
+
+
+class Insights(unittest.TestCase):
+    def test_lookups_and_missing_names_from_one_pass(self):
+        c = app.db_connect()
+        self.addCleanup(c.close)
+        c.executescript(app.SCHEMA)
+        now = time.time()
+        rows = [("192.168.1.20", "a.example.test", "NOERROR")] * 3 + [("192.168.60.10", "a.example.test", "NOERROR"),
+                ("192.168.1.20", "gone.example.test", "NXDOMAIN"), ("192.168.60.10", "gone.example.test", "NXDOMAIN"),
+                ("192.168.60.10", "gone.example.test", "NOERROR"), ("192.168.1.20", "printer.local", "NXDOMAIN")]
+        for i, (dev, name, rcode) in enumerate(rows):
+            c.execute("INSERT INTO dns VALUES(?,?,?,?,?,?,?,?)", (now - 60 - i, f"Cdns{i}", dev, "192.168.1.1", name, "A", rcode, ""))
+        c.execute("INSERT INTO dns VALUES(?,?,?,?,?,?,?,?)", (now - 3 * 86400, "Cold", "192.168.1.20", "192.168.1.1",
+                                                              "old.example.test", "A", "NXDOMAIN", ""))
+        c.commit()
+        out = app.insights(c, now - 86400)
+        self.assertEqual(out["top_queries"], [{"query": "a.example.test", "n": 4, "devs": 2},
+                                              {"query": "gone.example.test", "n": 3, "devs": 2}])
+        self.assertEqual(out["top_nx"], [{"query": "gone.example.test", "n": 2, "devs": 2}])  # .local is left out
+
+
+class HelpPage(unittest.TestCase):
+    def test_the_test_name_comes_from_the_list_as_it_is_now(self):
+        path = app.SITE.path("zeek_intel", "bad-domains.txt")
+        with open(path, "w") as f:
+            f.write("#fields\tdomain\n0-0.example\nodd_name.xyz\nlisted-name.xyz\nanother-one.top\n")
+        self.addCleanup(app._cache.pop, "help", None)
+        app._cache.pop("help", None)
+        self.assertEqual(app.q_help(None, {}), {"test_domain": "listed-name.xyz", "sensor_ip": "192.168.1.250"})
+        os.remove(path)
+        app._cache.pop("help", None)
+        self.assertIsNone(app.q_help(None, {})["test_domain"])
 
 
 if __name__ == "__main__":

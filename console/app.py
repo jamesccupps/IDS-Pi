@@ -24,6 +24,7 @@ import investigate  # noqa: E402  Explain through the Claude API (console/invest
 import owners  # noqa: E402  who runs an internet address (DB-IP ASN, offline)
 
 EVIDENCE_ID = re.compile(r"^\d{8}-\d{6}-[a-z0-9_]{1,24}-[0-9a-f]{6}$")
+MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 STATIC = os.path.join(_HERE, "static")
 RETAIN_DAYS = 14
 SESSION_DAYS = 30
@@ -752,6 +753,38 @@ def cached(key, ttl, fn):
     return v
 
 
+_refreshing = set()
+_refresh_lock = threading.Lock()
+
+
+def cached_bg(key, ttl, build, keep=6 * 3600):
+    """For slow queries (Insights took seconds for a day of lookups and longer for a week): an answer newer than
+    `ttl` is returned as it is; an older one (up to `keep`) is returned at once while one thread builds the next; with
+    nothing kept, the caller waits. build() opens its own database connection (the request's is closed by then)."""
+    hit = _cache.get(key)
+    now = time.time()
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    if hit and now - hit[0] < keep:
+        with _refresh_lock:
+            start = key not in _refreshing
+            if start:
+                _refreshing.add(key)
+        if start:
+            def work():
+                try:
+                    _cache[key] = (time.time(), build())
+                except Exception as e:  # the old answer stays; the next request tries again
+                    print(f"refresh {key}: {type(e).__name__}: {e}", file=sys.stderr)
+                finally:
+                    _refreshing.discard(key)
+            threading.Thread(target=work, daemon=True).start()
+        return hit[1]
+    v = build()
+    _cache[key] = (time.time(), v)
+    return v
+
+
 def router_macs(c):
     def f():
         rows = c.execute("SELECT orig_mac FROM conn WHERE ts > ? AND local_orig=1 AND orig_mac IS NOT NULL "
@@ -927,6 +960,10 @@ def health(c):
             h["backup"] = json.load(open(BACKUP_STATE))
         except (OSError, ValueError):
             h["backup"] = {}
+        try:  # an NVMe drive's own health log, read by ids-watchdog every 5 minutes
+            h["ssd"] = json.load(open(SITE.path("analyze", "watchdog.json"))).get("ssd") or {}
+        except (OSError, ValueError, AttributeError):
+            h["ssd"] = {}
         return h
     return cached("health", 10, f)
 
@@ -1168,7 +1205,46 @@ KIND_TITLES = {"anomaly": "Unusual behaviour", "new_device": "New device", "into
                "iot_new_domains": "IoT device reached new domains", "iot_new_country": "IoT device reached a new country",
                "notice": "Zeek notice", "intel": "Threat-intel match",
                "unknown_to_unifi": "Device UniFi doesn't know", "ip_conflict": "One IP address, two devices",
-               "blocked_retrying": "Blocked by your UniFi rule, retrying", "unifi_block_leak": "A UniFi block isn't working"}
+               "blocked_retrying": "Blocked by your UniFi rule, retrying", "unifi_block_leak": "A UniFi block isn't working",
+               "dns_bypass": "DNS that goes around the router", "odd_port": "Unusual port"}
+# Zeek's own names for what it noticed, in plain words (the console and the phone alert both use these)
+NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",
+               "Scan::Address_Scan": "Possible scan: one port on many addresses",
+               "Scan::Port_Scan": "Possible port scan", "SSH::Password_Guessing": "Password guessing over SSH",
+               "SSL::Invalid_Server_Cert": "Certificate that doesn't check out",
+               "SSL::Certificate_Expired": "Expired certificate",
+               "SSL::Certificate_Expires_Soon": "Certificate about to expire",
+               "SSL::Certificate_Not_Valid_Yet": "Certificate not valid yet",
+               "SSL::Weak_Key": "Weak encryption key", "SSL::Old_Version": "Old TLS version",
+               "SSL::Weak_Cipher": "Weak encryption", "CaptureLoss::Too_Much_Loss": "Zeek lost packets",
+               "Conn::Content_Gap": "Gap in a connection's data", "DNS::External_Name": "Outside name pointing inside",
+               "Weird::Activity": "Odd network behaviour",
+               "PacketFilter::Dropped_Packets": "Packets dropped before Zeek saw them"}
+NOTICE_RE = re.compile(r"^Zeek notice (\S+) from (.*)$", re.S)
+
+
+def note_title(note):
+    return NOTE_TITLES.get(note) or "Zeek notice: " + note.replace("::", ": ").replace("_", " ")
+
+
+def note_detail(rest):
+    """What follows "Zeek notice X from " in a stored finding, tidied: a notice about the sensor itself has no
+    device, which left ": 730474 packets dropped" or " (1x), e.g. "."""
+    rest = re.sub(r",? e\.g\.\s*$", "", rest.strip().lstrip(":").strip())
+    m = re.fullmatch(r"\((\d+)x\)", rest)
+    return f"Seen {m.group(1)} time{'' if m.group(1) == '1' else 's'} this hour, by the sensor itself." if m else rest
+
+
+def finding_title(kind, detail):
+    """(title, detail) as shown: a Zeek notice gets its own plain title, and the detail loses the "Zeek notice
+    X from" lead (the stored text keeps it: ids-notify and the normal-rules match on it)."""
+    if kind == "notice":
+        m = NOTICE_RE.match(detail or "")
+        if m:
+            return note_title(m.group(1)), note_detail(m.group(2))
+    return KIND_TITLES.get(kind, kind.replace("_", " ").capitalize()), detail
+
+
 class InvestigateCtx:
     """What console/investigate.py's tools may use from the console (read-only lookups + the explanations table)."""
     names = NAMES_DB
@@ -1283,8 +1359,9 @@ def attention(c, since, include_acked=False):
             continue
         if f["kind"] == "intel" or (f["kind"] == "notice" and any(n in f["detail"] for n in REALTIME_NOTES)):
             continue  # shown below as they happen, not an hour later
-        items.append({"type": "finding", "severity": f["severity"], "title": KIND_TITLES.get(f["kind"], f["kind"].replace("_", " ")),
-                      "detail": f["detail"], "n": f["n"], "ts": f["last"], "key": f["key"], "device": f["device"]})
+        title, detail = finding_title(f["kind"], f["detail"])
+        items.append({"type": "finding", "severity": f["severity"], "title": title,
+                      "detail": detail, "n": f["n"], "ts": f["last"], "key": f["key"], "device": f["device"]})
     for r in c.execute(f"""SELECT orig_h, indicator, sources, COUNT(*) n, MAX(ts) ts FROM intel WHERE ts > ?
             AND orig_h NOT IN ({sph}) GROUP BY orig_h, indicator ORDER BY ts DESC LIMIT 10""", (since, *sensor)):
         items.append({"type": "intel", "severity": "medium" if r["sources"] == "Tor exit list" else "high",
@@ -1295,7 +1372,7 @@ def attention(c, since, include_acked=False):
             AND (note LIKE 'DomainIntel::%' OR note LIKE 'Scan::%' OR note = 'SSH::Password_Guessing')
             AND COALESCE(src, '') NOT IN ({sph}) GROUP BY note, src ORDER BY ts DESC LIMIT 10""", (since, *sensor)):
         it = {"type": "notice", "severity": "high", "n": r["n"], "ts": r["ts"], "key": f'notice|{r["note"]}|{r["src"]}',
-              "title": {"DomainIntel::Malicious_Domain": "Malicious domain"}.get(r["note"], r["note"]),
+              "title": note_title(r["note"]),
               "detail": f'{NAMES_DB.name(ip=r["src"]) or r["src"]}: {r["msg"]}'}
         if r["note"] == "Scan::Address_Scan" and r["src"] in blocked:  # retrying looks like this; a port scan doesn't
             it.update(severity="low", blocked=blocked[r["src"]], detail=it["detail"] + " — retrying against your UniFi "
@@ -1347,7 +1424,9 @@ def q_findings(c, p):
     if p.get("all") != "1":
         rows = [r for r in rows if r["severity"] != "info"]
     for r in rows:
-        r["title"] = KIND_TITLES.get(r["kind"], r["kind"].replace("_", " "))
+        r["title"], r["detail"] = finding_title(r["kind"], r["detail"])
+        dev = r["device"] or ""
+        r["device_name"] = (NAMES_DB.name(mac=dev) if MAC_RE.match(dev) else NAMES_DB.name(ip=dev)) if dev else None
     return {"findings": rows}
 
 
@@ -1543,6 +1622,8 @@ def q_device(c, p):
     d["dhcp"] = [dict(r) for r in c.execute("SELECT * FROM dhcp WHERE mac=? ORDER BY ts DESC LIMIT 5", (mac,))]
     keys = set([mac] + ips)
     d["findings"] = [f for f in findings_rows(time.time() - 30 * 86400) if f["device"] in keys]
+    for f in d["findings"]:
+        f["title"], f["detail"] = finding_title(f["kind"], f["detail"])
     return d
 
 
@@ -1657,6 +1738,23 @@ def q_status(c, p):
     return h
 
 
+def q_help(c, p):
+    """What the Help page's tests need: this sensor's address, and a domain that is on the bad-domain list right
+    now (the list is replaced every 6 hours, so a name written into the page could stop working)."""
+    def f():
+        pick = "bad-example.test" if DEMO else None
+        try:
+            with open(SITE.path("zeek_intel", "bad-domains.txt")) as fh:
+                for line in fh:
+                    if re.fullmatch(r"[a-z][a-z0-9-]{5,20}\.(xyz|top|click|icu)", line.strip()):
+                        pick = line.strip()
+                        break
+        except OSError:
+            pass
+        return {"test_domain": pick, "sensor_ip": next(iter(sorted(SENSOR_IPS)), None)}
+    return cached("help", 3600, f)
+
+
 def q_rule(c, p):
     """The Suricata rule behind an alert (from the loaded rules file)."""
     sid = int(p["sid"])
@@ -1708,14 +1806,30 @@ DOH_HOSTS = ("dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com", "
 
 
 def q_insights(c, p):
-    since = time.time() - float(p.get("hours", 24)) * 3600
+    hours = float(p.get("hours", 24))
+
+    def build():
+        db = db_connect(any_thread=True)
+        try:
+            out = insights(db, time.time() - hours * 3600)
+        finally:
+            db.close()
+        out["as_of"] = time.time()
+        return out
+    return cached_bg(f"insights{hours}", 300, build)
+
+
+def insights(c, since):
     out = {}
     real = ("query != '' AND query NOT LIKE '%.local' AND query NOT LIKE '%.arpa' AND query NOT LIKE '%.internal' "
             "AND query NOT LIKE '%.lan'")  # internet names only: no local discovery (mDNS) or reverse lookups
-    out["top_queries"] = [dict(r) for r in c.execute(f"""SELECT query, COUNT(*) n, COUNT(DISTINCT orig_h) devs FROM dns
-        WHERE ts > ? AND {real} GROUP BY query ORDER BY n DESC LIMIT 30""", (since,))]
-    out["top_nx"] = [dict(r) for r in c.execute(f"""SELECT query, COUNT(*) n, COUNT(DISTINCT orig_h) devs FROM dns
-        WHERE ts > ? AND rcode = 'NXDOMAIN' AND {real} GROUP BY query ORDER BY n DESC LIMIT 30""", (since,))]
+    names = c.execute(f"""SELECT query, COUNT(*) n, COUNT(DISTINCT orig_h) devs, SUM(rcode = 'NXDOMAIN') nx,
+        COUNT(DISTINCT CASE WHEN rcode = 'NXDOMAIN' THEN orig_h END) nxdevs FROM dns
+        WHERE ts > ? AND {real} GROUP BY query""", (since,)).fetchall()
+    out["top_queries"] = [{"query": r["query"], "n": r["n"], "devs": r["devs"]}
+                          for r in sorted(names, key=lambda r: -r["n"])[:30]]
+    out["top_nx"] = [{"query": r["query"], "n": r["nx"], "devs": r["nxdevs"]}
+                     for r in sorted((r for r in names if r["nx"]), key=lambda r: -r["nx"])[:30]]
     out["resolvers"] = [dict(r) for r in c.execute("""SELECT orig_mac, orig_h, resp_h, resp_p, MAX(cc) cc, COUNT(*) n
         FROM conn WHERE ts > ? AND local_resp = 0 AND resp_p IN (53, 853) GROUP BY orig_mac, resp_h, resp_p
         ORDER BY n DESC LIMIT 40""", (since,))]
@@ -1915,7 +2029,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                "/api/devices": q_devices, "/api/device": q_device, "/api/conns": q_conns, "/api/dns": q_dns,
                "/api/rates": q_rates, "/api/reports": q_reports, "/api/capture": q_capture, "/api/status": q_status,
                "/api/rule": q_rule, "/api/behaviour": q_behaviour, "/api/insights": q_insights,
-               "/api/evidence": q_evidence}
+               "/api/evidence": q_evidence, "/api/help": q_help}
         if route == "/api/me":
             return self.send(200, {"user": self.user(), "tailscale": self.via_tailscale(), "features": features()})
         if route == "/api/explanations":  # ?k=<item key>&k=... : stored explanations, running ones included

@@ -17,6 +17,19 @@ async function api(path, opts) {
   return j;
 }
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+/* A short message at the bottom of the screen. Buttons that save something (Acknowledge, It's normal, Mute, Keep)
+   used to swallow a failure: the page redrew and nothing said the click hadn't counted. */
+function toast(msg, bad) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = msg;
+  t.className = "toast" + (bad ? " bad" : "");
+  t.style.display = "block";
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.style.display = "none"; }, bad ? 7000 : 2500);
+}
+const why = e => /fetch|network|load failed/i.test(e.message) ? "the sensor didn't answer" : e.message;
+const failed = what => e => { if (e.message !== "login") toast(`${what}: ${why(e)}. Nothing was changed.`, true); };
 
 /* ---------- formatting */
 function fmtB(b) {
@@ -91,11 +104,45 @@ function bars(items, opts) {
       <div class="track">${parts.map(([v, col]) => `<i style="width:${(100 * v / max).toFixed(2)}%;background:${col}"></i>`).join("")}</div></div>`;
   }).join("")}</div>`;
 }
+/* Tables. A column with `s` (row -> a number or text) can be sorted by clicking its heading, in a table that has
+   opts.id. The id also remembers the order, so a redraw (the Devices filter, a poll) keeps it. */
+const SORTS = new Map();   // table id -> [column, 1 (A-Z, smallest first) or -1]
+const cmpVals = (x, y) => typeof x === "number" && typeof y === "number" ? x - y
+  : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" });
 function table(cols, rows, opts = {}) {
   if (!rows.length) return `<div class="empty">${opts.empty || "Nothing found"}</div>`;
-  return `<div class="wrapx ${opts.scroll ? "scroll" : ""}"><table class="tbl"><thead><tr>${cols.map(c => `<th class="${c.num ? "num" : ""}">${c.h}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map((r, i) => `<tr ${opts.rowAttr ? opts.rowAttr(r, i) : ""}>${cols.map(c => `<td class="${c.num ? "num" : ""} ${c.cls || ""}">${c.f(r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const st = opts.id ? SORTS.get(opts.id) : null;
+  const key = c => r => { const v = c.s(r); return v === null || v === undefined ? "" : v; };
+  if (st && cols[st[0]] && cols[st[0]].s) {
+    const k = key(cols[st[0]]);
+    rows = rows.map((r, i) => [k(r), i, r]).sort((a, b) => cmpVals(a[0], b[0]) * st[1] || a[1] - b[1]).map(x => x[2]);
+  }
+  const th = (c, i) => {
+    const can = opts.id && c.s;
+    return `<th class="${c.num ? "num" : ""}${can ? " sortable" + (st && st[0] === i ? (st[1] > 0 ? " asc" : " desc") : "") : ""}"${can ? ` data-col="${i}" title="Sort by this column"` : ""}>${c.h}</th>`;
+  };
+  const td = (c, r) => {
+    let sort = "";
+    if (opts.id && c.s) { const v = key(c)(r); sort = ` data-s="${esc(v)}"${typeof v === "number" ? " data-n" : ""}`; }
+    return `<td class="${c.num ? "num" : ""} ${c.cls || ""}"${sort}>${c.f(r)}</td>`;
+  };
+  return `<div class="wrapx ${opts.scroll ? "scroll" : ""}"><table class="tbl"${opts.id ? ` data-sort="${esc(opts.id)}"` : ""}><thead><tr>${cols.map(th).join("")}</tr></thead>
+    <tbody>${rows.map((r, i) => `<tr ${opts.rowAttr ? opts.rowAttr(r, i) : ""}>${cols.map(c => td(c, r)).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
+document.addEventListener("click", ev => {  // sort by a column: the rows move, so whatever is attached to them stays
+  const th = ev.target.closest("th.sortable");
+  if (!th) return;
+  const tbl = th.closest("table"), id = tbl.dataset.sort, col = +th.dataset.col, body = tbl.tBodies[0];
+  $$("tr.detail", tbl).forEach(r => r.remove());
+  const rows = [...body.rows].map((tr, i) => { const d = tr.cells[col].dataset; return ["n" in d ? +d.s : d.s, i, tr]; });
+  const cur = SORTS.get(id);
+  // first click: biggest or newest first for numbers, A-Z for text; the next click turns it round
+  const dir = cur && cur[0] === col ? -cur[1] : rows.length && typeof rows[0][0] === "number" ? -1 : 1;
+  SORTS.set(id, [col, dir]);
+  rows.sort((a, b) => cmpVals(a[0], b[0]) * dir || a[1] - b[1]).forEach(r => body.appendChild(r[2]));
+  $$("th", tbl).forEach(x => x.classList.remove("asc", "desc"));
+  th.classList.add(dir > 0 ? "asc" : "desc");
+});
 
 /* ---------- charts (SVG) */
 const tip = () => $("#tip");
@@ -174,6 +221,7 @@ ICONS.settings = '<path d="M3 6h9v2H3zm13 0h5v2h-5zm-2-2h2v6h-2zM3 16h5v2H3zm9 0
 ICONS.evidence = '<path d="M3 3h18v5H3zm1 7h16v11H4zm5 2v2h6v-2z"/>';
 ICONS.help = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 16h-2v-2h2zm2.1-7.8-.9.9c-.8.8-1.2 1.4-1.2 2.9h-2v-.5c0-1.1.4-2.1 1.2-2.9l1.2-1.2a1.8 1.8 0 1 0-3-1.3H7.5a4 4 0 1 1 7.6 2.1z"/>';
 const NAV = [["overview", "Overview"], ["alerts", "Alerts"], ["findings", "Findings"], ["devices", "Devices"], ["insights", "Insights"], ["search", "Search"], ["live", "Live"], ["reports", "Reports"], ["evidence", "Evidence"], ["capture", "Capture"], ["status", "Status"], ["settings", "Settings"], ["help", "Help"]];
+const PAGE_NAMES = Object.assign(Object.fromEntries(NAV), { device: "Device" });
 
 let settingsMsg = null;
 async function pageSettings() {
@@ -255,7 +303,7 @@ async function pageInsights() {
   const r = await api("/api/insights?hours=" + hours);
   if (tok !== routeToken) return;
   const dev = x => x.orig_mac ? devLink(x.orig_mac, x.name || x.orig_h) : esc(x.name || x.orig_h);
-  $("#out").innerHTML = `
+  $("#out").innerHTML = `${r.as_of && Date.now() / 1000 - r.as_of > 90 ? `<div class="faint" style="margin:-8px 2px 10px">Worked out ${esc(ago(r.as_of))}; newer numbers are being prepared.</div>` : ""}
     <div class="card"><h2>Still running <span class="r dim">open 10+ minutes; counted in the totals already</span></h2>${longTable(r.long_running, false)}</div>
     ${FEAT.unifi ? `<div class="card" style="margin-top:14px"><h2>Blocked by UniFi <span class="r dim">the gateway's intrusion prevention and firewall policies</span></h2>${udmTable(r.udm_events)}</div>` : ""}
     <div class="grid g2" style="margin-top:14px">
@@ -267,8 +315,8 @@ async function pageInsights() {
       <div class="card"><h2>Encrypted DNS (DoH) <span class="r dim">lookups your router and this sensor can't see</span></h2>${table([{ h: "Device", f: dev }, { h: "Provider", cls: "mono", f: x => esc(x.host) }, { h: "Conns", num: 1, f: x => fmtN(x.n) }], r.doh, { empty: "None seen" })}</div>
     </div>
     <div class="card" style="margin-top:14px"><h2>Services on your network <span class="r dim">what devices offer each other</span></h2>${table([
-      { h: "Device", f: x => who(x.name, x.resp_h) }, { h: "Port", cls: "mono", f: x => `${x.resp_p}/${esc(x.proto)}` },
-      { h: "Service", cls: "dim", f: x => esc(x.service || "") }, { h: "Clients", num: 1, f: x => x.clients }, { h: "Conns", num: 1, f: x => fmtN(x.n) }], r.services, { scroll: true })}</div>
+      { h: "Device", s: x => (x.name || x.resp_h || "").toLowerCase(), f: x => who(x.name, x.resp_h) }, { h: "Port", cls: "mono", s: x => +x.resp_p || 0, f: x => `${x.resp_p}/${esc(x.proto)}` },
+      { h: "Service", cls: "dim", s: x => x.service || "", f: x => esc(x.service || "") }, { h: "Clients", num: 1, s: x => +x.clients || 0, f: x => x.clients }, { h: "Conns", num: 1, s: x => +x.n || 0, f: x => fmtN(x.n) }], r.services, { scroll: true, id: "ins-services" })}</div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><h2>Software seen <span class="r dim">from unencrypted traffic</span></h2>${table([{ h: "Device", f: x => who(x.host_name, x.host) }, { h: "Software", f: x => `${esc(x.name)} <span class="dim">${esc(x.version || "")}</span>` }, { h: "Type", cls: "dim", f: x => esc((x.stype || "").replace("::", " ")) }], r.software, { scroll: true, empty: "None yet" })}</div>
       <div class="card"><h2>Certificate problems</h2>${table([{ h: "Device", f: x => who(x.name, x.src) }, { h: "Problem", f: x => esc((x.msg || "").replace("SSL certificate validation failed with ", "")) }, { h: "Times", num: 1, f: x => fmtN(x.n) }], r.certs, { scroll: true, empty: "None" })}</div>
@@ -286,7 +334,7 @@ async function pageOverview() {
   main().innerHTML = `<div class="head"><h1>Overview</h1><span class="sub">Everything crossing the mirrored link</span>
     <div class="tools">${hoursSeg(hours, v => { setPref("hours", v); route(); })}</div></div>
     <div id="firstrun"></div>
-    <div class="tiles" id="tiles">${loading()}</div>
+    <div class="health${pref("tiles", "") === "1" ? " open" : ""}" id="health">${loading()}</div>
     <div class="grid g3 ovtop" style="margin-top:14px">
       <div class="span2 ovleft">
         <div class="card"><h2>Live traffic on the mirror <span class="r dim" id="livenow"></span></h2><div id="live"></div></div>
@@ -316,7 +364,7 @@ async function pageOverview() {
   live(); every(5000, live);
   const o = await api("/api/overview?hours=" + hours);
   if (tok !== routeToken) return;
-  $("#tiles").innerHTML = healthTiles(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
+  $("#health").innerHTML = healthBlock(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
   $("#firstrun").innerHTML = firstRun(o);
   $("#stats").innerHTML = statCards(o);
   $("#att").innerHTML = attentionList(o.attention, o.attention_acked);
@@ -367,7 +415,10 @@ function firstRun(o) {
     <div class="faint">Questions? The <a href="#/help">Help</a> page explains each part of the console.</div></div>`;
 }
 
-function healthTiles(h) {
+/* The parts of the sensor: [state, name, what it says, where a click goes]. healthTiles = the grid (Status);
+   healthBlock = Overview's version, which on a phone folds to one line unless something is wrong (a dozen tiles
+   pushed "Needs attention" two screens down). */
+function healthList(h) {
   const s = h.services || {}, su = h.suricata || {};
   const st = v => v === "active" ? "" : v === "inactive" || v === "unknown" ? "off" : "bad";
   const drops = su.kernel_packets ? 100 * (su.kernel_drops || 0) / (su.kernel_packets + (su.kernel_drops || 0)) : 0;
@@ -376,25 +427,48 @@ function healthTiles(h) {
   const an = h.analyzer || {};
   const learning = an.since && Date.now() / 1000 - an.since < 72 * 3600;
   const m = h.model || {}, nt = h.notify || {};
+  const ssd = h.ssd || {}, ssdBad = !!(ssd.warning & 0x1d) || ssd.spare <= ssd.spare_min || ssd.used >= 100;
   const tiles = [
     [h.link?.carrier ? "" : "bad", "Capture port", h.link?.carrier ? `Linked at ${h.link.speed} Mb/s` : "No link: check the cable to the switch's mirror port"],
     [st(s.suricata) || (drops > 1 ? "warn" : ""), "Suricata", s.suricata === "active" ? `${fmtN(su.rules || 0)} rules · ${drops.toFixed(drops < 1 ? 2 : 1)}% dropped` : s.suricata],
     [st(s.zeek) || ((h.zeek_loss || 0) > 1 ? "warn" : ""), "Zeek", s.zeek === "active" ? `${(h.zeek_loss ?? 0).toFixed(2)}% capture loss${h.zeek_workers > 1 ? ` · ${h.zeek_workers} workers` : ""}` : s.zeek],
-    [st(s["pcap-ring"]), "Packet capture", s["pcap-ring"] === "active" ? `every packet: last ${dur(keep)}${pc.starts_oldest ? ` · connection starts: ${dur(Date.now() / 1000 - pc.starts_oldest)}` : ""}` : s["pcap-ring"]],
+    [st(s["pcap-ring"]), "Packet capture", s["pcap-ring"] === "active" ? `every packet: last ${dur(keep)}${pc.starts_oldest ? ` · connection starts: ${dur(Date.now() / 1000 - pc.starts_oldest)}` : ""}` : s["pcap-ring"], "#/capture"],
     [h.intel?.indicators ? (Date.now() / 1000 - h.intel.updated > 86400 ? "warn" : "") : "warn", "Threat intel", h.intel?.indicators ? `${fmtN(h.intel.indicators)} indicators · ${ago(h.intel.updated)}` : "not loaded"],
-    [an.last || learning ? "" : "warn", "Behaviour analysis", an.last ? `last run ${ago(an.last)}${learning ? " · learning" : ""}` : "first run within the hour"],
-    ["", "Learning model", m.devices ? (m.ready ? `${m.ready} of ${m.devices} devices learned${m.flagged_24h ? ` · ${m.flagged_24h} unusual hour(s) today` : ""}` : `learning ${m.devices} devices (needs ${m.need} active hours each)`) : "starts with the first full hour"],
+    [an.last || learning ? "" : "warn", "Behaviour analysis", an.last ? `last run ${ago(an.last)}${learning ? " · learning" : ""}` : "first run within the hour", "#/findings"],
+    ["", "Learning model", m.devices ? (m.ready ? `${m.ready} of ${m.devices} devices learned${m.flagged_24h ? ` · ${m.flagged_24h} unusual hour${m.flagged_24h === 1 ? "" : "s"} today` : ""}` : `learning ${m.devices} devices (needs ${m.need} active hours each)`) : "starts with the first full hour", "#/devices"],
     [FEAT.notify && nt.configured ? (nt.error ? "warn" : "") : "off", "Phone alerts", !FEAT.notify ? "off (NOTIFY=no)" : nt.configured ? (nt.error ? `last send failed: ${nt.error}` : `on · ${nt.sent_24h || 0} sent today`) : "off: run sudo ids-notify-setup"],
     ...(FEAT.unifi ? [[(h.unifi || {}).configured ? ((h.unifi || {}).error ? "warn" : "") : "off", "UniFi sync", (h.unifi || {}).configured ? ((h.unifi || {}).error ? `failed: ${h.unifi.error}` : `names + blocks · ${ago(h.unifi.last_run)}`) : "waiting for a view-only key"]] : []),
     [(h.backup || {}).last && Date.now() / 1000 - h.backup.last < 36 * 3600 ? "" : "warn", "Backup", (h.backup || {}).last ? `to the backup drive · ${ago(h.backup.last)} (${h.backup.size || "?"})` : "none yet"],
-    [h.disk && h.disk.free / h.disk.total < .1 ? "bad" : "", "Disk", h.disk ? `${fmtB(h.disk.free)} free of ${fmtB(h.disk.total)}` : ""],
+    [h.disk && h.disk.free / h.disk.total < .1 || ssdBad ? "bad" : ssd.used >= 90 ? "warn" : "", "Disk", (h.disk ? `${fmtB(h.disk.free)} free of ${fmtB(h.disk.total)}` : "") + (ssd.ts ? ` · SSD ${ssdBad ? "reports a problem" : `${ssd.used}% worn`}` : "")],
     [(h.temp || 0) > 75 ? "warn" : "", "Sensor", `${h.temp ? h.temp.toFixed(0) + " °C · " : ""}${h.mem ? fmtB(h.mem.avail) + " RAM free" : ""}`],
   ];
   const bad = tiles.some(t => t[0] === "bad");
   const dot = $("#hdot");
   if (dot) dot.classList.toggle("bad", bad);
-  return tiles.map(([c, t, d]) => `<div class="tile"><span class="ind ${c}"></span><div><div class="t">${t}</div><div class="d">${esc(d)}</div></div></div>`).join("");
+  return tiles;
 }
+const tileHTML = (tiles, links) => tiles.map(([c, t, d, href]) => {
+  const to = links ? href || "#/status" : "";
+  const cls = `tile${c === "bad" || c === "warn" ? " prob" : ""}`, inner = `<span class="ind ${c}"></span><div><div class="t">${t}</div><div class="d">${esc(d)}</div></div>`;
+  return to ? `<a class="${cls}" href="${to}">${inner}</a>` : `<div class="${cls}">${inner}</div>`;
+}).join("");
+const healthTiles = h => tileHTML(healthList(h), false);
+function healthBlock(h) {
+  const tiles = healthList(h);
+  const bad = tiles.filter(t => t[0] === "bad").length, prob = bad + tiles.filter(t => t[0] === "warn").length;
+  const open = pref("tiles", "") === "1";
+  return `<button class="hsum" id="hsum" aria-expanded="${open}"><span class="ind ${bad ? "bad" : prob ? "warn" : ""}"></span>
+      <span>${prob ? `Sensor: ${prob} thing${prob === 1 ? "" : "s"} to check` : "Sensor: everything is working"}</span><span class="faint more">${open ? "Hide" : `All ${tiles.length}`}</span></button>
+    <div class="tiles${prob ? "" : " allok"}" id="tiles">${tileHTML(tiles, true)}</div>`;
+}
+document.addEventListener("click", ev => {  // the phone's one-line summary opens and closes the tiles
+  const b = ev.target.closest("#hsum");
+  if (!b) return;
+  const open = $("#health").classList.toggle("open");
+  setPref("tiles", open ? "1" : "");
+  b.setAttribute("aria-expanded", open);
+  $(".more", b).textContent = open ? "Hide" : `All ${$$("#tiles .tile").length}`;
+});
 
 const KIND_COLOR = { video: "#f0883e", music: "#3fb950", games: "#a371f7", social: "#db61a2", chat: "#7cc4ff",
   calls: "#7cc4ff", updates: "#d29922", cloud: "#4f9dff", platform: "#8b98a9", "smart home": "#56d4bc",
@@ -452,7 +526,7 @@ document.addEventListener("click", async ev => {  // "It's normal": this device 
   if (!b) return;
   ev.stopPropagation();
   if (b.dataset.normalCancel) return route();
-  if (b.dataset.unnormal) { b.disabled = true; await post("/api/normal", { id: +b.dataset.unnormal, remove: true }).catch(() => {}); return route(); }
+  if (b.dataset.unnormal) { b.disabled = true; await post("/api/normal", { id: +b.dataset.unnormal, remove: true }).catch(failed("Couldn't remove the rule")); return route(); }
   if (b.dataset.normal && b.dataset.any) {  // ask how wide
     const acts = b.closest(".acts");
     acts.innerHTML = `<span class="dim">Normal for</span>
@@ -462,7 +536,8 @@ document.addEventListener("click", async ev => {  // "It's normal": this device 
     return;
   }
   b.disabled = true;
-  await post("/api/normal", { key: b.dataset.key || b.dataset.normal, scope: b.dataset.normalScope || "exact", label: b.dataset.label || "" }).catch(() => {});
+  await post("/api/normal", { key: b.dataset.key || b.dataset.normal, scope: b.dataset.normalScope || "exact", label: b.dataset.label || "" })
+    .then(() => toast("Marked as normal: it won't alert again. Undo it here or in Settings."), failed("Couldn't save the rule"));
   route();
 });
 document.addEventListener("click", async ev => {
@@ -470,7 +545,7 @@ document.addEventListener("click", async ev => {
   if (!b) return;
   ev.stopPropagation();
   b.disabled = true;
-  await post("/api/ack", { key: b.dataset.ack, undo: !!b.dataset.undo, snooze_h: +(b.dataset.snooze || 0) }).catch(() => {});
+  await post("/api/ack", { key: b.dataset.ack, undo: !!b.dataset.undo, snooze_h: +(b.dataset.snooze || 0) }).catch(failed("Couldn't save that"));
   route();
 });
 
@@ -703,7 +778,7 @@ async function pageAlerts() {
     $(".gh", el).onclick = e => { if (!e.target.closest("button")) el.classList.toggle("open"); };
     $(".mute", el).onclick = async () => {
       const g = r.groups.find(x => String(x.sig_id) === el.dataset.sig);
-      await post("/api/mute", { sig_id: g.sig_id, signature: g.signature, undo: g.muted });
+      await post("/api/mute", { sig_id: g.sig_id, signature: g.signature, undo: g.muted }).catch(failed("Couldn't change the mute"));
       route();
     };
   });
@@ -744,6 +819,7 @@ function alertTable(events, withSig) {
   ], events, { empty: "No recent events (older ones were trimmed)" });
 }
 
+let fFilter = "";   // what's typed into Findings' filter: kept across the page's own redraws
 async function pageFindings() {
   const p = hashParams();
   const hours = +(p.get("hours") || 168);
@@ -752,6 +828,8 @@ async function pageFindings() {
     <div class="tools">${seg("fh", [[24, "24 h"], [168, "7 days"], [720, "30 days"]], hours, v => go("findings", { hours: v, acked: showAck ? 1 : "", all: showInfo ? 1 : "" }))}
     <label class="dim"><input type="checkbox" id="ack" ${showAck ? "checked" : ""}> Show ones marked fine</label>
     <label class="dim"><input type="checkbox" id="info" ${showInfo ? "checked" : ""}> Include notes</label></div></div>
+    <div class="search"><input class="in" id="fq" placeholder="Filter by device, kind or any word…" value="${esc(fFilter)}"></div>
+    <div class="dim" id="fsum" style="margin:-4px 2px 10px"></div>
     <div id="out">${loading()}</div>`;
   $("#ack").onchange = e => go("findings", { hours, acked: e.target.checked ? 1 : "", all: showInfo ? 1 : "" });
   $("#info").onchange = e => go("findings", { hours, acked: showAck ? 1 : "", all: e.target.checked ? 1 : "" });
@@ -761,12 +839,25 @@ async function pageFindings() {
   const rows = r.findings.filter(f => showAck || !f.acked);
   const rank = { high: 0, medium: 1, low: 2, info: 3 };
   rows.sort((a, b) => rank[a.severity] - rank[b.severity] || b.last - a.last);
-  $("#out").innerHTML = rows.length ? `<div class="card">${table([
-    { h: "", f: f => sevChip(f.severity) },
-    { h: "What", f: f => `<b>${esc(f.title || f.kind.replace(/_/g, " "))}</b><div>${esc(f.detail)}</div>${/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(f.device || "") ? `<a href="#/device/${encodeURIComponent(f.device)}${f.kind === "anomaly" ? "?tab=Behaviour" : ""}">Open the device</a> ` : ""}${explainButton({ what: "finding from the behaviour analysis", title: f.title || f.kind, detail: f.detail, severity: f.severity, times: f.n, first: tstr(f.first), last: tstr(f.last), device: f.device || "" }, f.key)}` },
-    { h: "Seen", cls: "nowrap dim", f: f => `${f.n > 1 ? f.n + "× · " : ""}${ago(f.last)}<div class="faint">first ${tstr(f.first)}</div>` },
-    { h: "", f: f => ackButtons(f.key, f.acked, f.snoozed_until, f.normal, f.any_device, `${f.title || f.kind}: ${f.detail}`) },
-  ], rows)}</div>` : `<div class="card empty">No findings${showAck ? "" : " needing a look"}. New-device, new-domain and behaviour checks start after a short learning period.</div>`;
+  const isMac = d => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(d || "");
+  const one = f => `<div class="it ${esc(f.severity)}">${sevChip(f.severity)}
+    <div><div class="tt">${esc(f.title || f.kind.replace(/_/g, " "))}</div><div class="dd">${esc(f.detail)}</div>
+      <div class="row">${ackButtons(f.key, f.acked, f.snoozed_until, f.normal, f.any_device, `${f.title || f.kind}: ${f.detail}`)}
+        ${isMac(f.device) ? `<a class="btn sm ghost" href="#/device/${encodeURIComponent(f.device)}${f.kind === "anomaly" ? "?tab=Behaviour" : ""}">Open ${esc(f.device_name || "the device")}</a>` : ""}
+        ${explainButton({ what: "finding from the behaviour analysis", title: f.title || f.kind, detail: f.detail, severity: f.severity, times: f.n, first: tstr(f.first), last: tstr(f.last), device: f.device || "" }, f.key)}</div></div>
+    <div class="dim nowrap">${f.n > 1 ? f.n + "× · " : ""}${ago(f.last)}<div class="faint">first ${tstr(f.first)}</div></div></div>`;
+  const draw = () => {
+    const q = fFilter.toLowerCase().trim();
+    const shown = q ? rows.filter(f => [f.title, f.detail, f.device, f.device_name, f.kind, f.severity].join(" ").toLowerCase().includes(q)) : rows;
+    const n = sev => shown.filter(f => f.severity === sev).length;
+    const parts = [["high", n("high")], ["medium", n("medium")], ["low", n("low")], ["note", n("info")]].filter(x => x[1]).map(([l, c]) => `${c} ${l}${l === "note" && c > 1 ? "s" : ""}`);
+    $("#fsum").textContent = rows.length ? `${shown.length}${q ? ` of ${rows.length}` : ""} finding${shown.length === 1 ? "" : "s"}${parts.length ? ": " + parts.join(" · ") : ""}` : "";
+    $("#out").innerHTML = shown.length ? `<div class="att fnd">${shown.map(one).join("")}</div>`
+      : rows.length ? `<div class="card empty">Nothing matches “${esc(fFilter)}”.</div>`
+      : `<div class="card empty">No findings${showAck ? "" : " needing a look"} in this time range. Checks for new devices, new domains and unusual behaviour start after a short learning period.</div>`;
+  };
+  draw();
+  $("#fq").oninput = e => { fFilter = e.target.value; draw(); };
 }
 
 async function pageDevices() {
@@ -781,18 +872,18 @@ async function pageDevices() {
   const draw = f => {
     const rows = r.devices.filter(d => !f || [d.name, d.ip, d.mac, d.net, d.vendor].join(" ").toLowerCase().includes(f));
     $("#out").innerHTML = table([
-      { h: "Device", f: d => `<span title="${esc(d.vendor || "")}">${devLink(d.mac, d.name || d.ip)}</span>${d.first_seen && Date.now() / 1000 - d.first_seen < 86400 ? ' <span class="chip medium">new</span>' : ""}<div class="faint mono">${esc(d.mac)}</div>` },
-      { h: "Network", f: d => `${esc(d.net || "")}<div class="faint mono">${esc(v4(d.ips).join(", "))}</div>` },
-      { h: "Download", num: 1, f: d => fmtB(d.down) },
-      { h: "Upload", num: 1, f: d => fmtB(d.up) },
-      { h: "Local", num: 1, f: d => fmtB(d.local) },
-      { h: "Conns", num: 1, f: d => fmtN(d.n) },
-      { h: "Destinations", num: 1, f: d => fmtN(d.dests) },
-      { h: "Alerts", num: 1, f: d => d.alerts ? `<span class="chip medium">${d.alerts}</span>` : `<span class="faint">0</span>` },
-      { h: "Behaviour", f: d => modelChip(d.model) },
-      ...(FEAT.unifi ? [{ h: "UniFi", f: d => unifiChip(d.unifi) }] : []),
-      { h: "Last seen", cls: "nowrap dim", f: d => ago(d.last) },
-    ], rows, { rowAttr: d => `class="click" data-mac="${esc(d.mac)}"` });
+      { h: "Device", s: d => (d.name || d.ip || "").toLowerCase(), f: d => `<span title="${esc(d.vendor || "")}">${devLink(d.mac, d.name || d.ip)}</span>${d.first_seen && Date.now() / 1000 - d.first_seen < 86400 ? ' <span class="chip medium">new</span>' : ""}<div class="faint mono">${esc(d.mac)}</div>` },
+      { h: "Network", s: d => `${d.net || ""} ${v4(d.ips)[0] || ""}`, f: d => `${esc(d.net || "")}<div class="faint mono">${esc(v4(d.ips).join(", "))}</div>` },
+      { h: "Download", num: 1, s: d => +d.down || 0, f: d => fmtB(d.down) },
+      { h: "Upload", num: 1, s: d => +d.up || 0, f: d => fmtB(d.up) },
+      { h: "Local", num: 1, s: d => +d.local || 0, f: d => fmtB(d.local) },
+      { h: "Conns", num: 1, s: d => +d.n || 0, f: d => fmtN(d.n) },
+      { h: "Destinations", num: 1, s: d => +d.dests || 0, f: d => fmtN(d.dests) },
+      { h: "Alerts", num: 1, s: d => +d.alerts || 0, f: d => d.alerts ? `<span class="chip medium">${d.alerts}</span>` : `<span class="faint">0</span>` },
+      { h: "Behaviour", s: d => d.model ? (d.model.flagged_24h || 0) * 1000 + (d.model.score || 0) : -1, f: d => modelChip(d.model) },
+      ...(FEAT.unifi ? [{ h: "UniFi", s: d => !d.unifi ? 0 : !d.unifi.known ? 3 : d.unifi.issues && d.unifi.issues.length ? 2 : 1, f: d => unifiChip(d.unifi) }] : []),
+      { h: "Last seen", cls: "nowrap dim", s: d => +d.last || 0, f: d => ago(d.last) },
+    ], rows, { id: "devices", rowAttr: d => `class="click" data-mac="${esc(d.mac)}"` });
     $$("tr[data-mac]").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#/device/" + encodeURIComponent(tr.dataset.mac); });
   };
   draw("");
@@ -850,6 +941,8 @@ async function pageDevice(mac) {
   if (tok !== routeToken) return;
   d.ips = v4(d.ips);
   const ip = d.ips[0] || "";
+  titleExtra = d.name || ip || mac;
+  setTitle();
   const up = d.hourly.reduce((s, r) => s + r.up, 0), down = d.hourly.reduce((s, r) => s + r.down, 0), n = d.hourly.reduce((s, r) => s + r.n, 0);
   const now = Date.now() / 1000;
   main().innerHTML = `<div class="head"><a class="btn ghost" href="#/devices">← Devices</a><h1>${esc(d.name || ip || mac)}</h1>
@@ -870,22 +963,22 @@ async function pageDevice(mac) {
   stackChart($("#dh"), d.hourly, [["down", "var(--down)", "Download"], ["up", "var(--up)", "Upload"]]);
   const tabs = {
     "Destinations": () => table([
-      { h: "Destination", f: r => `<span class="flag">${flag(r.cc)}</span> <a href="#/search?mac=${encodeURIComponent(mac)}&q=${encodeURIComponent(r.dest)}&hours=${hours}">${esc(r.dest)}</a>${r.app && r.app !== "Other" ? ` <span class="chip">${esc(r.app)}</span>` : ""}` },
+      { h: "Destination", s: r => (r.dest || "").toLowerCase(), f: r => `<span class="flag">${flag(r.cc)}</span> <a href="#/search?mac=${encodeURIComponent(mac)}&q=${encodeURIComponent(r.dest)}&hours=${hours}">${esc(r.dest)}</a>${r.app && r.app !== "Other" ? ` <span class="chip">${esc(r.app)}</span>` : ""}` },
       { h: "Ports", cls: "mono dim", f: r => esc((r.ports || "").split(",").slice(0, 6).join(", ")) },
-      { h: "Conns", num: 1, f: r => fmtN(r.n) },
-      { h: "Download", num: 1, f: r => fmtB(r.down) },
-      { h: "Upload", num: 1, f: r => fmtB(r.up) },
-      { h: "Last", cls: "dim nowrap", f: r => ago(r.last) },
-    ], d.dests, { scroll: true }),
+      { h: "Conns", num: 1, s: r => +r.n || 0, f: r => fmtN(r.n) },
+      { h: "Download", num: 1, s: r => +r.down || 0, f: r => fmtB(r.down) },
+      { h: "Upload", num: 1, s: r => +r.up || 0, f: r => fmtB(r.up) },
+      { h: "Last", cls: "dim nowrap", s: r => +r.last || 0, f: r => ago(r.last) },
+    ], d.dests, { scroll: true, id: "dev-dests" }),
     "Local network": () => `<h2 style="margin-top:4px">It connected to</h2>` + table([
       { h: "Device", f: r => who(r.name, r.peer) }, { h: "Ports", cls: "mono dim", f: r => esc((r.ports || "").split(",").slice(0, 8).join(", ")) },
       { h: "Conns", num: 1, f: r => fmtN(r.n) }, { h: "Bytes", num: 1, f: r => fmtB(r.b) }], d.local_peers) +
       `<h2 style="margin-top:18px">Connected to it</h2>` + table([
       { h: "From", f: r => who(r.name, r.peer) }, { h: "Port", cls: "mono", f: r => r.port }, { h: "Conns", num: 1, f: r => fmtN(r.n) }], d.inbound),
     "DNS lookups": () => table([
-      { h: "Name", cls: "mono", f: r => esc(r.query) }, { h: "Type", cls: "dim", f: r => esc(r.qtype || "") },
-      { h: "Result", f: r => r.rcode === "NOERROR" ? `<span class="faint">ok</span>` : `<span class="chip ${r.rcode === "NXDOMAIN" ? "low" : ""}">${esc(r.rcode || "no answer")}</span>` },
-      { h: "Times", num: 1, f: r => fmtN(r.n) }, { h: "Last", cls: "dim nowrap", f: r => ago(r.last) }], d.dns, { scroll: true }),
+      { h: "Name", cls: "mono", s: r => (r.query || "").toLowerCase(), f: r => esc(r.query) }, { h: "Type", cls: "dim", f: r => esc(r.qtype || "") },
+      { h: "Result", s: r => r.rcode || "", f: r => r.rcode === "NOERROR" ? `<span class="faint">ok</span>` : `<span class="chip ${r.rcode === "NXDOMAIN" ? "low" : ""}">${esc(r.rcode || "no answer")}</span>` },
+      { h: "Times", num: 1, s: r => +r.n || 0, f: r => fmtN(r.n) }, { h: "Last", cls: "dim nowrap", s: r => +r.last || 0, f: r => ago(r.last) }], d.dns, { scroll: true, id: "dev-dns" }),
     "Apps": () => appBars(d.apps),
     "Still running": () => longTable(d.long_running, false),
     "Behaviour": () => `<div id="beh"></div>`,
@@ -894,7 +987,7 @@ async function pageDevice(mac) {
     "Fingerprints": () => `<h2 style="margin-top:4px">TLS client fingerprints (JA4)</h2><p class="dim" style="margin-top:0">Which software made the encrypted connections. A new fingerprint on a device that normally has one or two is worth a look.</p>` +
       table([{ h: "JA4", cls: "mono", f: r => esc(r.ja4) }, { h: "Used for", cls: "dim", f: r => esc(r.hosts) }, { h: "Conns", num: 1, f: r => fmtN(r.n) }], d.fingerprints) +
       `<h2 style="margin-top:18px">Web user agents (unencrypted HTTP)</h2>` + table([{ h: "User agent", cls: "mono", f: r => esc(r.ua) }, { h: "Times", num: 1, f: r => fmtN(r.n) }], d.user_agents),
-    "Findings": () => table([{ h: "", f: f => sevChip(f.severity) }, { h: "What", f: f => `<b>${esc(f.kind.replace(/_/g, " "))}</b> ${esc(f.detail)}` }, { h: "When", cls: "dim nowrap", f: f => ago(f.last) }], d.findings, { empty: "No findings for this device" }),
+    "Findings": () => table([{ h: "", f: f => sevChip(f.severity) }, { h: "What", f: f => `<b>${esc(f.title || f.kind.replace(/_/g, " "))}</b><div>${esc(f.detail)}</div>` }, { h: "When", cls: "dim nowrap", f: f => ago(f.last) }], d.findings, { empty: "No findings for this device" }),
   };
   const tabMap = new Map(Object.entries(tabs));  // a Map: a name from the URL can only pick one of the tabs above
   const show = k => {
@@ -935,21 +1028,21 @@ async function pageSearch() {
   }
   const r = await api(`/api/conns?hours=${hours}&q=${encodeURIComponent(q)}&mac=${encodeURIComponent(mac)}&external=${ext ? 1 : 0}&limit=500`);
   if (tok !== routeToken) return;
-  $("#out").innerHTML = connTable(r.conns, true);
+  $("#out").innerHTML = connTable(r.conns, true, "search");
 }
 
-function connTable(rows, scroll) {
+function connTable(rows, scroll, id) {
   return table([
-    { h: "Time", cls: "nowrap dim", f: r => tstr(r.ts) },
-    { h: "From", f: r => r.orig_mac ? devLink(r.orig_mac, r.orig_name || r.orig_h) + (r.orig_name ? ` <span class="faint mono">${esc(r.orig_h)}</span>` : "") : `<span class="mono">${esc(r.orig_h)}</span>` },
-    { h: "To", f: r => `<span class="flag">${flag(r.cc)}</span> ${r.host ? esc(r.host) + ` <span class="faint mono">${esc(r.resp_h)}</span>` : who(r.resp_name, r.resp_h)}<span class="faint mono">:${r.resp_p}</span>` },
-    { h: "Proto", cls: "dim", f: r => esc((r.service || r.proto || "") + (r.vlan ? " · vlan " + r.vlan : "")) },
-    { h: "Sent", num: 1, f: r => fmtB(r.orig_bytes) },
-    { h: "Received", num: 1, f: r => fmtB(r.resp_bytes) },
-    { h: "Length", num: 1, f: r => r.duration ? dur(r.duration) : "" },
+    { h: "Time", cls: "nowrap dim", s: r => +r.ts || 0, f: r => tstr(r.ts) },
+    { h: "From", s: r => (r.orig_name || r.orig_h || "").toLowerCase(), f: r => r.orig_mac ? devLink(r.orig_mac, r.orig_name || r.orig_h) + (r.orig_name ? ` <span class="faint mono">${esc(r.orig_h)}</span>` : "") : `<span class="mono">${esc(r.orig_h)}</span>` },
+    { h: "To", s: r => (r.host || r.resp_name || r.resp_h || "").toLowerCase(), f: r => `<span class="flag">${flag(r.cc)}</span> ${r.host ? esc(r.host) + ` <span class="faint mono">${esc(r.resp_h)}</span>` : who(r.resp_name, r.resp_h)}<span class="faint mono">:${r.resp_p}</span>` },
+    { h: "Proto", cls: "dim", s: r => r.service || r.proto || "", f: r => esc((r.service || r.proto || "") + (r.vlan ? " · vlan " + r.vlan : "")) },
+    { h: "Sent", num: 1, s: r => +r.orig_bytes || 0, f: r => fmtB(r.orig_bytes) },
+    { h: "Received", num: 1, s: r => +r.resp_bytes || 0, f: r => fmtB(r.resp_bytes) },
+    { h: "Length", num: 1, s: r => +r.duration || 0, f: r => r.duration ? dur(r.duration) : "" },
     { h: "State", cls: "mono dim", f: r => `<span title="${esc(r.history || "")}">${esc(r.state || "")}</span>` },
     { h: "", f: r => pcapLink({ ts: r.ts, dur: r.duration || 0, a: r.orig_h, b: r.resp_h, ap: r.orig_p, bp: r.resp_p }) },
-  ], rows, { scroll });
+  ], rows, { scroll, id });
 }
 
 async function pageLive() {
@@ -1050,8 +1143,8 @@ async function pageEvidence() {
     { h: "Claude", f: m => m.verdict ? `<span class="chip ${VERDICT_CLS[m.verdict] || ""}">${esc(m.verdict)}</span>` : `<span class="faint">—</span>` },
   ], r.items, { scroll: true })
     : `<div class="allgood">Nothing saved yet: the first file appears 5-15 minutes after a medium or high detection.</div>`;
-  $$("button[data-pin]").forEach(b => b.onclick = async () => { await post("/api/evidence/pin", { id: b.dataset.pin, keep: true }); route(); });
-  $$("button[data-unpin]").forEach(b => b.onclick = async () => { await post("/api/evidence/pin", { id: b.dataset.unpin, keep: false }); route(); });
+  $$("button[data-pin]").forEach(b => b.onclick = async () => { await post("/api/evidence/pin", { id: b.dataset.pin, keep: true }).catch(failed("Couldn't keep the file")); route(); });
+  $$("button[data-unpin]").forEach(b => b.onclick = async () => { await post("/api/evidence/pin", { id: b.dataset.unpin, keep: false }).catch(failed("Couldn't change that")); route(); });
 }
 
 async function pageCapture() {
@@ -1113,11 +1206,16 @@ async function pageStatus() {
     <div class="card" style="margin-top:14px"><h2>Zeek notices</h2>${table([{ h: "Time", cls: "dim nowrap", f: r => tstr(r.ts) }, { h: "Notice", cls: "mono", f: r => esc(r.note) }, { h: "Message", f: r => esc(r.msg) }, { h: "From → to", cls: "mono dim", f: r => esc((r.src || "") + " → " + (r.dst || "")) }], s.notices, { scroll: true, empty: "No notices" })}</div>
     <div class="card" style="margin-top:14px"><h2>Threat-intel matches</h2>${table([{ h: "Time", cls: "dim nowrap", f: r => tstr(r.ts) }, { h: "Device", cls: "mono", f: r => esc(r.orig_h) }, { h: "Matched", cls: "mono", f: r => esc(r.indicator) }, { h: "Where", cls: "dim", f: r => esc(r.seen_where) }, { h: "List", f: r => esc(r.sources) }], s.intel_hits, { empty: "No matches. Good." })}</div>
     <div class="card" style="margin-top:14px"><h2>Muted alerts</h2>${table([{ h: "Signature", f: r => esc(r.signature) }, { h: "Muted", cls: "dim", f: r => ago(r.ts) }, { h: "", f: r => `<button class="btn sm" data-unmute="${r.sig_id}">Unmute</button>` }], s.muted, { empty: "None muted" })}</div>`;
-  $$("button[data-unmute]").forEach(b => b.onclick = async () => { await post("/api/mute", { sig_id: +b.dataset.unmute, undo: true }); route(); });
+  $$("button[data-unmute]").forEach(b => b.onclick = async () => { await post("/api/mute", { sig_id: +b.dataset.unmute, undo: true }).catch(failed("Couldn't unmute it")); route(); });
 }
 
 /* ---------- Help: the console explained, in the console */
-function pageHelp() {
+async function pageHelp() {
+  main().innerHTML = `<div class="head"><h1>Help</h1><span class="sub">What you're looking at, and what to do about it</span></div>${loading()}`;
+  const tok = routeToken;
+  const hp = await api("/api/help").catch(() => ({}));
+  if (tok !== routeToken) return;
+  const testName = hp.test_domain ? `ids-pi-test-${Math.random().toString(36).slice(2, 7)}.${hp.test_domain}` : "";
   const docs = FEAT.docs || "https://github.com/jamesccupps/IDS-Pi/blob/main/docs";
   const link = (page, text) => `<a href="${esc(docs)}/${page}" target="_blank" rel="noopener noreferrer">${text}</a>`;
   main().innerHTML = `<div class="head"><h1>Help</h1><span class="sub">What you're looking at, and what to do about it</span></div>
@@ -1142,17 +1240,28 @@ function pageHelp() {
       <ul><li>${sevChip("high")} worth a look now: known malware patterns, threat-list matches, malicious domains, scans, the decoy touched, connections from the internet that got in.</li>
       <li>${sevChip("medium")} worth a look today: new devices, unusual behaviour, IoT devices reaching into your LAN, big uploads.</li>
       <li>${sevChip("low")} and ${sevChip("info")} for the record: shown here, never sent to your phone.</li></ul>
+      <p class="dim">The number on Overview in the menu, and at the start of the browser tab's title, is how many high items are still waiting (medium ones when there are no high ones).</p>
       <p class="dim">The first days bring more alerts than usual while it learns your network. Most will be normal for your home: mark them so, and the rest stand out.</p></div>
     <div class="card help"><h2>What it can't see</h2>
       <p>Two devices on the <b>same network and the same switch</b> talking to each other never cross the mirrored link,
       so that traffic is invisible here. It also can't see inside encrypted connections: it sees who talked to whom,
       when, how much, and the names they asked for. Devices using DNS-over-HTTPS hide their lookups; <a href="#/insights">Insights</a> lists them.</p></div>
+    <div class="card help"><h2>Try it: safe tests</h2>
+      <p>Run these from a computer on your network. Each is harmless, and each shows a different part working.</p>
+      <ol>${FEAT.decoy && hp.sensor_ip ? `<li><b>The decoy.</b> Open <code>http://${esc(hp.sensor_ip)}:8080</code> in a browser. Within a minute or two: a ${sevChip("high")} item "Something touched the decoy"${FEAT.notify ? " and a phone alert" : ""}. Acknowledge it afterwards.</li>` : ""}
+        <li><b>A known attack pattern.</b> In a terminal:<div class="pre">curl http://httpbin.org/base64/dWlkPTAocm9vdCkgZ2lkPTAocm9vdCkgZ3JvdXBzPTAocm9vdCk=</div>
+          <a href="#/alerts?sev=0">Alerts → All</a> shows "GPL ATTACK_RESPONSE id check returned root". It's rated informational, so it stays off your phone. A router with its own intrusion prevention may block that site for a while afterwards.</li>
+        <li><b>A known-bad domain.</b> ${testName ? `Look up a made-up name under a domain that's on the bad-domain list today. Nothing is contacted; only the question is asked:<div class="pre">nslookup ${esc(testName)}</div>
+          Within a minute or two: a ${sevChip("high")} item "Lookup of a known-bad domain" in Needs attention${FEAT.notify ? ", and a phone alert" : ""}. Acknowledge it afterwards. The same name counts once an hour; reload this page for a new one.`
+          : `The bad-domain list isn't loaded yet (Threat intel on <a href="#/status">Status</a>), so this test has to wait.`}</li>
+      </ol>
+      <p class="dim">A device that sends its lookups encrypted to an outside DNS service (private DNS, DNS-over-HTTPS) won't trigger the third test: the sensor can't see those questions.</p></div>
     <div class="card help"><h2>The pages</h2>
       <dl class="kvlist">
         <dt>Overview</dt><dd>health, live traffic, what needs attention, busiest devices and destinations</dd>
         <dt>Alerts</dt><dd>signature matches grouped by rule; <b>Why?</b> shows the rule and the packet</dd>
-        <dt>Findings</dt><dd>what the behaviour analysis and the learning model noticed</dd>
-        <dt>Devices</dt><dd>everything that talked through the link; click one for its whole story</dd>
+        <dt>Findings</dt><dd>what the behaviour analysis and the learning model noticed; filter by device or any word</dd>
+        <dt>Devices</dt><dd>everything that talked through the link; click a heading to sort, a device for its whole story</dd>
         <dt>Insights</dt><dd>DNS, outside DNS servers, services on your network, software versions, certificates</dd>
         <dt>Search</dt><dd>any connection or DNS lookup in the last 14 days</dd>
         <dt>Live</dt><dd>connections as they finish</dd>
@@ -1181,6 +1290,11 @@ function pageHelp() {
 }
 
 /* ---------- router */
+let attCount = 0, titleExtra = "";   // the menu badge's number; the open device's name
+function setTitle() {
+  const p = curPage();
+  document.title = (attCount ? `(${attCount}) ` : "") + (titleExtra || PAGE_NAMES[p] || "Overview") + " · " + (FEAT.sensor || "ids-pi");
+}
 function go(page, params) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== "" && v !== undefined && v !== null) q.set(k, v);
@@ -1196,6 +1310,9 @@ async function route() {
   attSeen = null;  // the next poll records what this page shows
   const h = location.hash.replace(/^#\/?/, "").split("?")[0];
   const [page, arg] = h.split("/");
+  if (page !== "findings") fFilter = "";
+  titleExtra = "";
+  setTitle();
   if (h !== route.last) { scrollTo(0, 0); route.last = h; }
   renderNav(page === "device" ? "devices" : page || "overview");
   const pages = { overview: pageOverview, alerts: pageAlerts, findings: pageFindings, devices: pageDevices, insights: pageInsights, search: pageSearch, live: pageLive, reports: pageReports, evidence: pageEvidence, capture: pageCapture, status: pageStatus, settings: pageSettings, help: pageHelp };
@@ -1235,7 +1352,7 @@ async function keepCurrent(o24, s, tok) {
     const hours = +pref("hours", 24);
     const o = hours === 24 ? o24 : await api("/api/overview?hours=" + hours);
     if (tok !== routeToken || !$("#att") || !$("#tiles .tile")) return;  // still drawing: its own data is newer
-    $("#tiles").innerHTML = healthTiles(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
+    $("#health").innerHTML = healthBlock(Object.assign({}, o.health, { model: o.model, notify: o.notify }));
     $("#firstrun").innerHTML = firstRun(o);
     $("#stats").innerHTML = statCards(o);
     if (s.full !== attSeen.full && !midChoice($("#att"))) {
@@ -1266,7 +1383,9 @@ async function badges() {
     const att = o.attention.filter(a => a.severity === "high").length, med = o.attention.filter(a => a.severity === "medium").length;
     const slot = $('.badge-slot[data-k="overview"]');
     if (slot) slot.innerHTML = att ? `<span class="badge">${att}</span>` : med ? `<span class="badge warn">${med}</span>` : "";
-    healthTiles(o.health);
+    healthList(o.health);  // sets the dot beside the sensor's name
+    attCount = att || med;  // the same number as the menu's badge
+    setTitle();
     const s = attSig(o);
     if (tok === routeToken && !keepCurrent.busy) {
       if (attSeen) {

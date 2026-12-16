@@ -9,13 +9,20 @@ needs attention. The Overview updates its tiles, totals and Needs attention in p
 when something new needs a look, keeping open groups and your scroll position. They wait while you're typing in a
 filter, selecting text, reading a "Why?" row or choosing *this device* / *any device*.
 
+The browser tab's title names the page (or the device) and, in front, how many items are waiting: the same number
+as the badge on Overview in the menu. Tables with a small arrow in their headings sort by that column when you
+click it, and keep the order while you filter. If a button can't save (the sensor is restarting, the connection
+dropped), a message at the bottom says so and nothing is changed.
+
 ![The overview](screenshots/overview.png)
 
 ## Overview
 
 - **Health tiles**: the capture port, Suricata, Zeek, the packet capture, threat intel, the behaviour analysis,
-  the learning model, phone alerts, UniFi (when on), the backup, the disk, and the Pi's temperature and memory. A
-  red tile has the fix in its text.
+  the learning model, phone alerts, UniFi (when on), the backup, the disk (with an NVMe drive: how much of its
+  rated life is used), and the Pi's temperature and memory. A red tile has the fix in its text, and a tile opens
+  the page behind it. On a phone the tiles fold into one line, "Sensor: everything is working"; a part that needs a
+  look stays visible under it, and a tap shows them all.
 - **Live traffic** on the mirror, every 5 seconds.
 - **Needs attention**: alerts rated high or medium, threat-list matches, malicious-domain and scan notices,
   and the analysis's findings. Each item has:
@@ -48,12 +55,20 @@ steady timer, IoT devices reaching into your LAN or new countries, newly registe
 the decoy, connections from the internet, unusual hours. **Include notes** adds the informational ones, and
 **Show ones marked fine** the ones you acknowledged.
 
+![Findings](screenshots/findings.png)
+
+Each finding is a card with the same buttons as Needs attention, and a link to the device when it names one. The
+box above the list filters by device, kind or any word, and the line under it counts what's shown by rating.
+Zeek's own notices appear under plain titles ("Lookup of a known-bad domain", "Possible scan: one port on many
+addresses"); one that has no plain title yet keeps Zeek's name for it.
+
 ## Devices and a device's page
 
 ![A device's page](screenshots/device.png)
 
 Every device that talked through the link, by MAC, with its name (from UniFi or `names.json`, else its DHCP
-name), traffic, destinations, alerts and the learning model's score. Click one for:
+name), traffic, destinations, alerts and the learning model's score. Click a heading to sort by it (once more to
+turn the order round). Click a device for:
 
 - traffic by hour, its apps and destinations, connections still open;
 - **Behaviour**: the learning model's score for every hour and the device's usual values at each time of day;
@@ -67,7 +82,8 @@ name), traffic, destinations, alerts and the learning model's score. Click one f
 The most looked-up names and the names that don't exist; devices using **DNS servers outside your network** or
 **DNS over HTTPS** (lookups your router and this sensor can't see); services devices offer each other; software
 versions seen in unencrypted traffic; certificate problems; long-running connections; and, with UniFi, every block
-the gateway logged.
+the gateway logged. The page is worked out at most every 5 minutes: it shows the last answer at once and says so
+when a newer one is on its way.
 
 ## Search and Live
 

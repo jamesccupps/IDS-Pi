@@ -46,6 +46,34 @@ NAMES_FILE = SITE.path("etc", "names.json")
 SENSOR_IPS = SITE.sensor_ips
 REALTIME_NOTES = ("DomainIntel::", "Scan::", "SSH::Password_Guessing")
 MAX_PER_RUN, MAX_PER_HOUR = int(NCONF.get("max_per_run", 6)), int(NCONF.get("max_per_hour", 20))
+# Zeek's own names for what it noticed, in plain words (the same list as the console's NOTE_TITLES)
+NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",
+               "Scan::Address_Scan": "Possible scan: one port on many addresses",
+               "Scan::Port_Scan": "Possible port scan", "SSH::Password_Guessing": "Password guessing over SSH",
+               "SSL::Invalid_Server_Cert": "Certificate that doesn't check out",
+               "SSL::Certificate_Expired": "Expired certificate",
+               "SSL::Certificate_Expires_Soon": "Certificate about to expire",
+               "SSL::Certificate_Not_Valid_Yet": "Certificate not valid yet",
+               "SSL::Weak_Key": "Weak encryption key", "SSL::Old_Version": "Old TLS version",
+               "SSL::Weak_Cipher": "Weak encryption", "CaptureLoss::Too_Much_Loss": "Zeek lost packets",
+               "Conn::Content_Gap": "Gap in a connection's data", "DNS::External_Name": "Outside name pointing inside",
+               "Weird::Activity": "Odd network behaviour",
+               "PacketFilter::Dropped_Packets": "Packets dropped before Zeek saw them"}
+NOTICE_RE = re.compile(r"^Zeek notice (\S+) from (.*)$", re.S)
+
+
+def note_title(note):
+    return NOTE_TITLES.get(note) or "Zeek notice: " + note.replace("::", ": ").replace("_", " ")
+
+
+def note_detail(rest):
+    """What follows "Zeek notice X from " in a stored finding, tidied: a notice about the sensor itself has no
+    device, which left ": 730474 packets dropped" or " (1x), e.g. "."""
+    rest = re.sub(r",? e\.g\.\s*$", "", rest.strip().lstrip(":").strip())
+    m = re.fullmatch(r"\((\d+)x\)", rest)
+    return f"Seen {m.group(1)} time{'' if m.group(1) == '1' else 's'} this hour, by the sensor itself." if m else rest
+
+
 COOLDOWN = int(NCONF.get("cooldown_min", 30)) * 60  # same kind, same device: one alert per 30 min (the console shows all)
 BLOCKED_STATE = SITE.path("analyze", "blocked.json")
 BLOCK_RULES = SITE.path("unifi", "blocks.json")
@@ -225,7 +253,7 @@ def collect(cursor, now, names, hits=None):
         if note.startswith(RETRY_NOTES) and src in blocked:
             skipped_blocked.append((key, blocked[src]))
             continue
-        title = {"DomainIntel::Malicious_Domain": "Malicious domain"}.get(note, note.replace("::", ": ").replace("_", " "))
+        title = note_title(note)
         items.append(("high", title, f"{name_of(src, names)}: {msg}" + (f" (+{n - 1} more)" if n > 1 else ""),
                       "#/overview", None, None, key, key))
     c.close()
@@ -251,6 +279,9 @@ def collect(cursor, now, names, hits=None):
                      "unknown_to_unifi": "Device UniFi doesn't know", "ip_conflict": "One IP address, two devices",
                      "unifi_block_leak": "A UniFi block isn't working"
                      }.get(kind, kind.replace("_", " ").capitalize())
+            m = NOTICE_RE.match(detail) if kind == "notice" else None
+            if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest
+                title, detail = note_title(m.group(1)), note_detail(m.group(2))
             items.append((sev, title, detail, "#/findings", None, None, None, key))  # findings are deduplicated already
     a.close()
     return drop_normal(items, hits)

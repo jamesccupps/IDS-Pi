@@ -64,6 +64,8 @@ IDS-Pi doctor 0.9.1 (listening 8 s on the mirror)
 | Kernel bypass is off | `sudo ids-pi doctor` gives the reason. Rebuild with `sudo bash /opt/ids-pi/src/install-sensor.sh --env /etc/ids/site.env --update`; the build's output says why it stopped. Without it, everything still works; Suricata just reads and skips the packets of connections it's done with. See [ebpf/README.md](../ebpf/README.md). |
 | *Zeek isn't running* | `sudo systemctl restart zeek`; if that fails, `sudo /opt/zeek/bin/zeekctl diag`. |
 | The disk fills up | Lower `PCAP_MAX_GB` or `STARTS_MAX_GB` (`sudo ids-pi setup`, step 4). |
+| *The SSD has used 90% of the writing it's rated for* | Recording every packet writes tens of GB a day. The drive usually keeps working past 100%, but plan to replace it. The Disk tile shows the figure (NVMe drives only). |
+| *The SSD reports a problem* / *logged data errors* | The drive's own health log says it is failing (spare blocks used up, read-only, uncorrectable errors). Copy off what you want to keep (`/etc/ids`, the nightly backup) and replace it. |
 | *Backup drive isn't mounted* | Optional. Mount a second drive at `/mnt/sdbackup` (e.g. the SD card, when the Pi boots from NVMe) through `/etc/fstab`. |
 | UniFi sync fails | `sudo ids-unifi-sync.py` prints the error. The URL is the gateway's address with `https://`; the key belongs to a View Only admin. |
 | Logs of a service | `journalctl -u <service> -n 50`, e.g. `ids-console`, `suricata`, `ids-notify`. |

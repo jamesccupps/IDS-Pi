@@ -445,7 +445,9 @@ def health(c):
             "load": (0.8, 0.9, 1.0), "mem": {"total": 8e9, "avail": 3.9e9}, "temp": 54.0,
             "db_oldest": now - 48 * 3600,
             "unifi": {"configured": True, "last_run": now - 400, "error": None},
-            "backup": {"last": now - 5 * 3600, "size": "412K"}}
+            "backup": {"last": now - 5 * 3600, "size": "412K"},
+            "ssd": {"warning": 0, "temp": 41, "spare": 100, "spare_min": 10, "used": 3, "written_gb": 4120,
+                    "media_errors": 0, "model": "Example NVMe 256GB", "ts": now - 120}}
 
 
 def patch(app):

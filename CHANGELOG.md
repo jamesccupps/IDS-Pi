@@ -4,7 +4,35 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+- **SSD health in the watchdog.** Full packet capture writes tens of GB a day, so on a sensor with an NVMe drive the
+  watchdog now reads the drive's own health log every 5 minutes (straight from the drive: no extra package, nothing
+  written). You get a sensor alert at 90% of the drive's rated wear, when its spare blocks run low, when it flags
+  itself unreliable, read-only or too hot, and when it logs data errors it couldn't correct. The Disk tile shows the
+  wear ("92 GB free of 256 GB · SSD 3% worn"). Sensors on an SD card or a USB drive are unchanged.
+- **Sortable tables.** Click a column heading on Devices, a device's Destinations and DNS lookups, Search results
+  and the services table on Insights. The order stays while you filter or the page refreshes.
+- **Findings has a filter and a count**: type a device, a kind or any word.
+- **Safe tests on the Help page**: three things to run from a computer on your network (the decoy, a known attack
+  pattern, a lookup under a domain that is on the bad-domain list that day), each with what should appear.
+- The browser tab's title names the page or the device and how many items are waiting: "(2) Findings · ids-pi".
+
+### Changed
+- **The Overview on a phone** shows the sensor's health as one line ("Sensor: everything is working") instead of
+  a dozen tiles above everything else. A part that needs a look stays visible; tap the line for the rest. On a
+  wide screen the tiles are as before, and each one now opens the page behind it.
+- **Findings are cards instead of a table**: on a phone the text was cut off at the screen's edge, and on a wide
+  screen the four buttons stacked on top of each other.
+- **Zeek's notices have plain titles**, in the console and in phone alerts: "Lookup of a known-bad domain",
+  "Possible scan: one port on many addresses", "Certificate that doesn't check out" and so on, instead of
+  "Zeek notice" followed by Zeek's own name for it. A notice without a title of its own keeps Zeek's name.
+- **Insights opens at once.** It read the whole DNS table twice on every visit (seconds for a day, longer for a
+  week). It now reads it once and keeps the answer: a visit shows the last answer immediately and says how old it
+  is while the next one is worked out, at most every 5 minutes.
+
 ### Fixed
+- A button that couldn't save (Acknowledge, Snooze, It's normal, Mute, Keep) said nothing: the page redrew as if
+  the click had counted. It now says that the sensor didn't answer and that nothing was changed.
 - The console's open pages now keep up with the badge. The Overview badge was updated every minute, but each page
   kept what it drew when it opened, so the badge could show a new item while Needs attention still said "Nothing
   needs attention" until a reload. The Overview now updates its tiles, totals and Needs attention in place; Alerts

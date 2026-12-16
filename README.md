@@ -46,8 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 - **Phone alerts through ntfy**, quiet at night for anything but the serious ones.
 - **Optional extras**: Explain (Claude or a local model looks up the addresses and gives a verdict), UniFi (device
   names, and your block rules checked against the capture), Home Assistant, Tailscale.
-- **It looks after itself**: a watchdog for the capture, the engines, disk, heat and power; automatic security
-  updates; nightly rule and threat-list updates; a nightly settings backup.
+- **It looks after itself**: a watchdog for the capture, the engines, disk, SSD wear, heat and power; automatic
+  security updates; nightly rule and threat-list updates; a nightly settings backup.
 
 Big security platforms (Security Onion, Malcolm) want 16–24 GB of RAM and an x86 server. IDS-Pi is the other end:
 one small box, about 3 GB of RAM in use, made for one household.

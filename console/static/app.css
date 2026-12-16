@@ -203,3 +203,28 @@ tr.detail td { background: #111720; }
   .span2, .span3 { grid-column: auto; }
   .trunc { max-width: 180px; }
 }
+
+/* the sensor's parts as one line on a phone, findings as cards, sortable columns, messages */
+a.tile { color: inherit; }
+a.tile:hover { text-decoration: none; border-color: #3a475b; background: #18202b; }
+.hsum { display: none; }
+.tbl th.sortable { cursor: pointer; user-select: none; }
+.tbl th.sortable:hover { color: var(--text); }
+.tbl th.sortable::after { content: "↕"; opacity: .35; margin-left: 5px; font-size: 11px; }
+.tbl th.asc::after { content: "▲"; opacity: 1; color: var(--accent2); }
+.tbl th.desc::after { content: "▼"; opacity: 1; color: var(--accent2); }
+.fnd .it { background: var(--panel); border: 1px solid var(--line); border-left-width: 3px; padding: 12px 14px; }
+.att .it .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.att .it .row .xpl-slot { flex-basis: 100%; }
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: #12301b; color: #b7f0c1; border: 1px solid #1f5a31; border-radius: 10px; padding: 10px 16px; z-index: 40; box-shadow: 0 8px 28px #000a; max-width: min(560px, calc(100vw - 24px)); display: none; }
+.toast.bad { background: #3d1418; color: #ffb3ad; border-color: #7a2a30; }
+.card.help .pre { user-select: all; margin: 6px 0; }
+@media (max-width: 760px) {
+  .hsum { display: flex; width: 100%; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 11px 14px; cursor: pointer; text-align: left; font-weight: 600; }
+  .hsum .ind { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--ok); }
+  .hsum .ind.warn { background: var(--warn); } .hsum .ind.bad { background: var(--bad); }
+  .hsum .more { margin-left: auto; font-weight: 500; }
+  .health .tiles { margin-top: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .health:not(.open) .tile:not(.prob), .health:not(.open) .tiles.allok { display: none; }
+  .toast { bottom: 84px; }
+}
