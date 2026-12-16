@@ -59,6 +59,58 @@ Daily, **check-ins on a steady timer** to uncommon destinations are listed. A ba
 with a regularity of 0.95 or more becomes a finding. Before calling a destination bare, it's named: its own
 TLS/HTTP name, a name seen for that address in the last 24 hours, NTP, a Tailscale relay, or a Tailscale peer.
 
+## Remote control, tunnels and drop services (every 5 minutes)
+
+A scam caller talks someone into installing AnyDesk. An intruder leaves a tunnel so they can come back. A password
+stealer posts what it found to a Telegram bot. All three use ordinary, legitimate services, so threat lists say
+nothing and Suricata's own rules for them are rated informational. What gives them away at home is that the
+device **never used that service before**.
+
+`ids-analyze` carries a table of 137 services (the `WATCHED` block), drawn from the
+[LOLRMM](https://lolrmm.io) project's list, Emerging Threats' REMOTE_ACCESS rules and the vendors' own firewall
+pages:
+
+| Kind | Examples | A first use is |
+|---|---|---|
+| Remote-control tools (48) | AnyDesk, TeamViewer, ScreenConnect, Quick Assist, Chrome Remote Desktop, RustDesk | medium |
+| Tunnels (17) | ngrok, Cloudflare Tunnel, playit.gg, VS Code dev tunnels, ZeroTier | medium |
+| Addresses served through a tunnel (11) | `*.trycloudflare.com`, `*.ngrok-free.app`, `*.loca.lt` | medium |
+| Services only programs talk to (6) | Telegram's bot address, webhook.site | medium; high when it was sent more than it sent back (8 KB or more) |
+| Attack-test callbacks (4) | Interactsh (`oast.*`), Burp Collaborator | medium |
+| Chat, paste and file-drop sites (30) | Discord's API, Pastebin, transfer.sh, MEGA | a note; medium when data was sent and the real app wasn't running |
+
+Another 21 "what is my IP" services are remembered but never reported by themselves (see below).
+
+The details that keep it quiet enough to trust:
+
+- **The maker's website isn't the tool.** `anydesk.com`, `www.` and `support.` don't count; the relay servers the
+  program itself connects to do.
+- **The name comes from the connection** (TLS server name or HTTP host). The name a device looked up just before is
+  used only where the tool has no name in its own traffic. A lookup alone counts only for the callback services,
+  where the lookup is the signal.
+- **A session that is still open counts.** Zeek writes a connection's record when it ends, and a remote-control
+  session lasts hours, so the TLS record (written at the start) and the "open 10+ minutes" record are read too.
+- **Suricata's protocol rules feed the same check**: a self-hosted ScreenConnect, NetSupport or SimpleHelp server
+  has no vendor name to look for, but its traffic is recognisable. Rules that only saw a name are left out (the
+  table does names, without counting a visit to the website).
+- **One step louder** on an IoT network, and for a bot, paste or file-drop service when the device also asked a
+  "what is my IP" service for the first time within the hour (what a password stealer does first). **A guest's
+  device is always a note.**
+- **A different program.** On a device that already uses Discord or a paste site, a program with TLS software the
+  device never used for that service is reported: medium if it sent data, else a note.
+- **Once per device and service.** Unused for 30 days and then used again, it is reported again.
+
+The hourly run reads an hour after Zeek closes it, which would put a remote-control session on your phone an hour
+or two after it began. So `ids-services.timer` runs the same check on the hour in progress every 5 minutes: about
+7 minutes from the first packet to the phone. The hourly run then adds the totals.
+
+In a new sensor's first 3 days everything is new, so what it finds is listed as low notes ("was already using
+..."). A sensor that gets this check in an update reads its last 30 days of logs once, the same way: notes for
+what is already in use, nothing on the phone.
+
+It goes by names and known protocols. A tool on a private server with no name in the table and no Suricata rule
+gets past it, and so does a stealer that posts to Discord with the same TLS software as the Discord app on that PC.
+
 ## The learning model
 
 Each device gets an hourly profile of 11 numbers: upload, download, connections, internet destinations,
@@ -111,6 +163,9 @@ The first weeks on a real network were mostly about false alarms. What changed:
 - Long-running connections are logged at 10 minutes, 30 minutes, then hourly (`zeek-long-connections`), so totals
   include connections that are still open.
 - Jobs run at low CPU and I/O priority; the full capture runs at a higher one.
+- The hourly analysis, the 5-minute services check and the watchdog all write to the analysis database. Each
+  takes the write lock at the start of a transaction and waits up to a minute for it; a 5-minute check that still
+  can't get it skips that round.
 
 ## Security notes
 

@@ -37,6 +37,11 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 - **Behaviour checks** that signatures miss: new devices, IoT gadgets reaching into your LAN, scans, big
   uploads, check-ins on a steady timer, DNS tunnelling, newly registered domains, new software on a device,
   connections from the internet that got in, and a decoy that catches anything probing your network.
+- **Remote control, tunnels and drop services**: a device's first use of AnyDesk, TeamViewer, ScreenConnect or
+  45 other remote-control tools, of a tunnel (ngrok, Cloudflare Tunnel and the like), or of the places stolen data
+  leaves through (Telegram's bot address, paste and file-drop sites, Discord from a program that isn't Discord).
+  None of it is malware, so no threat list flags it. Checked every 5 minutes, so the alert reaches your phone
+  while the scam call is still going.
 - **A learning model per device**: each device's hourly behaviour against its own normal for that time of day.
   It flags "uploaded 1.8 GB (usually ~20 MB around this time)".
 - **The packets, kept**: every packet for a few days, the start of every connection for a few weeks, and each
@@ -139,6 +144,9 @@ Any computer with Python 3.11 or newer runs it, with nothing to install. The pic
 - The learning model **learns whatever is normal at first**: a device already misbehaving in its first day or two
   looks normal to it. Signatures and threat lists still apply.
 - **False alarms happen**, mostly in the first days; "It's normal" and muting take care of them.
+- The remote-control and drop-service check goes by **names and known protocols**: a tool on its own private
+  server with no name in the list and no Suricata rule gets past it, and so does a password stealer that posts to
+  Discord with the same software as the Discord app on that PC.
 - A Pi 5 keeps up with home traffic and gigabit bursts, not a saturated gigabit link for hours.
 
 ## Development

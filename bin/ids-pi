@@ -629,8 +629,8 @@ def cmd_update(a):
 
 UNITS = ["ids-console.service", "ids-decoy.service", "pcap-ring.service", "capture-nic.service", "zeek.service",
          "suricata.service", "suricata-update.timer", "pcap-prune.timer", "ids-intel-update.timer", "ids-analyze.timer",
-         "ids-report.timer", "ids-watchdog.timer", "ids-evidence.timer", "ids-notify.timer", "ids-unifi-sync.timer",
-         "ids-ha-push.timer", "ids-backup.timer"]
+         "ids-services.timer", "ids-report.timer", "ids-watchdog.timer", "ids-evidence.timer", "ids-notify.timer",
+         "ids-unifi-sync.timer", "ids-ha-push.timer", "ids-backup.timer"]
 
 
 def cmd_uninstall(a):

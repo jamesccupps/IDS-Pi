@@ -5,6 +5,20 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 ## [Unreleased]
 
 ### Added
+- **Remote control, tunnels and drop services.** A device's first use of a remote-control tool (AnyDesk,
+  TeamViewer, ScreenConnect, Quick Assist and 44 more), a tunnel (ngrok, Cloudflare Tunnel, playit.gg ...), an
+  address served through one, Telegram's bot address, a paste or file-drop site, or an attack-test callback
+  service is now a finding: 137 services in all. None of them is malware, so threat lists and Suricata's ratings
+  stay quiet about them; this is what a scam caller, an intruder's way back in or a password stealer looks like
+  on the wire. Medium by default, high on an IoT network, a note for a guest's device. Discord and paste sites
+  alert only when data was sent without the real app running (high when the device also made its first-ever
+  "what is my IP" check that hour), or when a different program than usual sends data to them. Suricata's
+  remote-access protocol rules feed the same check, so a self-hosted ScreenConnect or NetSupport server counts
+  too. See [the design notes](docs/design.md#remote-control-tunnels-and-drop-services-every-5-minutes).
+- **A 5-minute check** (`ids-services.timer`) reads the hour in progress for the above, so the alert arrives about
+  7 minutes after the first packet instead of an hour or two.
+- **Insights lists which device has used what**: "Remote control, tunnels and drop services", with first and last
+  use. Help says what to do when "Remote-control program in use" arrives during a phone call.
 - **SSD health in the watchdog.** Full packet capture writes tens of GB a day, so on a sensor with an NVMe drive the
   watchdog now reads the drive's own health log every 5 minutes (straight from the drive: no extra package, nothing
   written). You get a sensor alert at 90% of the drive's rated wear, when its spare blocks run low, when it flags
@@ -13,11 +27,17 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 - **Sortable tables.** Click a column heading on Devices, a device's Destinations and DNS lookups, Search results
   and the services table on Insights. The order stays while you filter or the page refreshes.
 - **Findings has a filter and a count**: type a device, a kind or any word.
-- **Safe tests on the Help page**: three things to run from a computer on your network (the decoy, a known attack
-  pattern, a lookup under a domain that is on the bad-domain list that day), each with what should appear.
+- **Safe tests on the Help page**: four things to run from a computer on your network (the decoy, a known attack
+  pattern, a lookup under a domain that is on the bad-domain list that day, one request to Telegram's bot
+  address), each with what should appear.
 - The browser tab's title names the page or the device and how many items are waiting: "(2) Findings · ids-pi".
 
 ### Changed
+- **After this update the sensor reads its last 30 days of logs once** (a few minutes, at low priority) to learn
+  which of these services your devices already use. What it finds is listed as low notes on Findings ("was
+  already using ..."); nothing is sent to your phone. Mark the ones you know as normal.
+- The jobs that write to the analysis database (the hourly analysis, the new 5-minute check, the watchdog) now
+  wait their turn for up to a minute instead of failing when two write in the same seconds.
 - **The Overview on a phone** shows the sensor's health as one line ("Sensor: everything is working") instead of
   a dozen tiles above everything else. A part that needs a look stays visible; tap the line for the rest. On a
   wide screen the tiles are as before, and each one now opens the page behind it.

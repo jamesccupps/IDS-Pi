@@ -1,0 +1,9 @@
+[Unit]
+Description=Watched services every 5 minutes (between the hourly analysis runs at :07)
+
+[Timer]
+OnCalendar=*-*-* *:03/5:00
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

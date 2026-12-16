@@ -141,6 +141,8 @@ explains everything else, and so does its own **Help** page.
 - **Within the hour:** the first behaviour analysis.
 - **After 24 hours:** new-device alerts start. They wait so the devices already on your network don't each raise
   one.
+- **After 3 days:** a device's first use of a remote-control tool, a tunnel or a drop service alerts. Until then
+  the ones already in use are listed as notes on **Findings**; mark the ones you know as normal.
 - **After a day or two:** the learning model knows each device's normal and starts flagging hours that don't
   fit.
 

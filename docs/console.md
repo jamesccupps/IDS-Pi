@@ -52,7 +52,8 @@ and **Important** filter by rating, and the page says how many the filter hides.
 
 What the behaviour analysis and the learning model noticed: new devices, scans, big uploads, check-ins on a
 steady timer, IoT devices reaching into your LAN or new countries, newly registered domains, new TLS software,
-the decoy, connections from the internet, unusual hours. **Include notes** adds the informational ones, and
+a first use of a remote-control tool, tunnel or drop service, the decoy, connections from the internet, unusual
+hours. **Include notes** adds the informational ones, and
 **Show ones marked fine** the ones you acknowledged.
 
 ![Findings](screenshots/findings.png)
@@ -80,7 +81,8 @@ turn the order round). Click a device for:
 ## Insights
 
 The most looked-up names and the names that don't exist; devices using **DNS servers outside your network** or
-**DNS over HTTPS** (lookups your router and this sensor can't see); services devices offer each other; software
+**DNS over HTTPS** (lookups your router and this sensor can't see); the **remote-control tools, tunnels and drop
+services** each device has used, with first and last use; services devices offer each other; software
 versions seen in unencrypted traffic; certificate problems; long-running connections; and, with UniFi, every block
 the gateway logged. The page is worked out at most every 5 minutes: it shows the last answer at once and says so
 when a newer one is on its way.

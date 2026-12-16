@@ -22,7 +22,7 @@ On the public ntfy.sh server, anyone who knows a topic's name can read it, so ke
 |---|---|
 | Suricata alerts rated **high** | high (sound) |
 | Threat-list matches, malicious domains, scans, password guessing, the decoy | high |
-| Suricata alerts rated **medium**; the analysis's medium findings (new devices, unusual behaviour, IoT into the LAN, big uploads, newly registered domains, ...) | normal; **silent** in the quiet hours |
+| Suricata alerts rated **medium**; the analysis's medium findings (new devices, unusual behaviour, IoT into the LAN, big uploads, newly registered domains, a first use of a remote-control tool or tunnel, ...) | normal; **silent** in the quiet hours |
 | Sensor problems (no link, a service down, lasting drops, disk nearly full, a worn or failing SSD) | as rated; cleared when fixed, with a quiet "back to normal" |
 | The morning summary after the 6:30 report | quiet |
 

@@ -1206,6 +1206,10 @@ KIND_TITLES = {"anomaly": "Unusual behaviour", "new_device": "New device", "into
                "notice": "Zeek notice", "intel": "Threat-intel match",
                "unknown_to_unifi": "Device UniFi doesn't know", "ip_conflict": "One IP address, two devices",
                "blocked_retrying": "Blocked by your UniFi rule, retrying", "unifi_block_leak": "A UniFi block isn't working",
+               "remote_tool": "Remote-control program in use", "tunnel": "Tunnel opened from inside",
+               "tunnel_site": "Connected to a tunnel address",
+               "drop_site": "Bot, paste or file-drop service used",
+               "callback": "Callback to an attack-testing service",
                "dns_bypass": "DNS that goes around the router", "odd_port": "Unusual port"}
 # Zeek's own names for what it noticed, in plain words (the console and the phone alert both use these)
 NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",
@@ -1805,6 +1809,28 @@ DOH_HOSTS = ("dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com", "
              "doh.cleanbrowsing.org", "dns.controld.com", "doh.mullvad.net", "dns.mullvad.net", "1dot1dot1dot1.cloudflare-dns.com")
 
 
+WATCHED_WHAT = {"remote": "remote control", "tunnel": "tunnel", "hosted": "tunnel address", "bot": "bot service",
+                "shared": "chat, paste or file drop", "callback": "attack-test callback"}
+
+
+def watched_services():
+    """The remote-control tools, tunnels and drop services each device has used (ids-analyze keeps the list and
+    makes a finding of every first use)."""
+    try:
+        a = db_connect(ANALYZE_DB, ro=True)
+        rows = [dict(r) for r in a.execute("""SELECT s.device, s.cls, s.name, s.first, s.last, s.n, s.sent, s.recv,
+            s.host, d.ip FROM svcseen s LEFT JOIN devices d ON d.key = s.device WHERE s.cls != 'iplookup'
+            ORDER BY s.cls IN ('remote', 'tunnel') DESC, s.last DESC LIMIT 300""")]
+        a.close()
+    except sqlite3.Error:
+        return []
+    for r in rows:
+        r["mac"] = r["device"] if MAC_RE.match(r["device"]) else None
+        r["dev_name"] = device_label(r["mac"], r["ip"] or r["device"]) or r["ip"] or r["device"]
+        r["what"] = WATCHED_WHAT.get(r["cls"], r["cls"])
+    return rows
+
+
 def q_insights(c, p):
     hours = float(p.get("hours", 24))
 
@@ -1853,6 +1879,7 @@ def insights(c, since):
     for r in out["certs"]:
         r["name"] = NAMES_DB.name(ip=r["src"])
     out["long_running"] = long_running(c)
+    out["watched"] = watched_services()
     out["udm_events"] = udm_events(since)[:200]
     for e in out["udm_events"]:
         e["verify"] = udm_verify(c, e)

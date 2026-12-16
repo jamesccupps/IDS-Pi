@@ -258,7 +258,10 @@ def save_blocked(confirmed, hour_end, leaked=()):
 def db():
     os.makedirs(STATE, exist_ok=True)
     os.makedirs(REPORTS, exist_ok=True)
-    c = sqlite3.connect(DB_PATH)
+    # More than one job writes here (the hourly run, the 5-minute services check, the watchdog). IMMEDIATE takes
+    # the write lock when a transaction starts, so a second writer waits its turn (up to the timeout) instead of
+    # failing half-way.
+    c = sqlite3.connect(DB_PATH, timeout=60, isolation_level="IMMEDIATE")
     c.executescript("""
     CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS processed(hour TEXT PRIMARY KEY, ts REAL);
@@ -279,6 +282,9 @@ def db():
                                          parts TEXT);
     CREATE TABLE IF NOT EXISTS ja4seen(device TEXT, ja4 TEXT, first REAL, last REAL, n INTEGER, host TEXT,
                                        PRIMARY KEY(device, ja4));
+    CREATE TABLE IF NOT EXISTS svcseen(device TEXT, service TEXT, cls TEXT, name TEXT, first REAL, last REAL,
+                                       n INTEGER, sent INTEGER, recv INTEGER, stacks TEXT, host TEXT,
+                                       PRIMARY KEY(device, service));
     """)
     if not c.execute("SELECT v FROM meta WHERE k='first_run'").fetchone():
         c.execute("INSERT INTO meta VALUES('first_run', ?)", (str(now()),))
@@ -379,6 +385,623 @@ def hour_logs(files, kind):
     return read_json_lines(p) if p else iter(())
 
 
+# ---------------------------------------------------------------- watched services
+# Remote-control tools, tunnels, and the ordinary services stolen data leaves through. None of them is malware, so
+# threat lists and Suricata's ratings stay quiet about them; what matters is a device using one for the FIRST time.
+# One line per service: class | name | server names. A name matches itself and everything under it; "=name" matches
+# only that exact host. For remote-control tools and tunnels the maker's website (the bare domain, www, docs, support)
+# doesn't count: reading about a tool isn't running it. "app:x" names the domain the real app also talks to.
+# Sources: the LOLRMM project's domain list (lolrmm.io), ET's REMOTE_ACCESS rules, the vendors' own firewall pages,
+# and 2025-26 reports on remote-tool abuse (Huntress, Red Canary) and stealers posting to Telegram and Discord.
+WATCHED = """
+remote | AnyDesk | anydesk.com
+remote | TeamViewer | teamviewer.com dyngate.com
+remote | ScreenConnect (ConnectWise) | screenconnect.com hostedrmm.com control.connectwise.com
+remote | Splashtop | splashtop.com splashtop.eu
+remote | RustDesk | rustdesk.com
+remote | Atera | atera.com atera.pubnubapi.com
+remote | LogMeIn / GoTo | logmein.com logmein.eu logmeinrescue.com logmeinrescue.eu logmein-gateway.com gotoassist.com gotoassist.me fastsupport.com gotomypc.com gotoresolve.com
+remote | Chrome Remote Desktop | remotedesktop.google.com remotedesktop-pa.googleapis.com
+remote | Quick Assist (Windows) | remoteassistance.support.services.microsoft.com remoteassistanceprodacs.communication.azure.com
+remote | Zoho Assist | zohoassist.com zohoassist.eu assist.zoho.com assist.zoho.eu
+remote | BeyondTrust (Bomgar) | bomgarcloud.com beyondtrustcloud.com
+remote | NetSupport | netsupportsoftware.com netsupportmanager.com
+remote | NinjaOne | ninjarmm.com ninjaone.com rmmservice.eu rmmservice.ca rmmservice.com.au
+remote | Datto RMM | centrastage.net rmm.datto.com
+remote | Kaseya | kaseya.net
+remote | N-able | remote.management systemmonitor.us systemmonitor.eu.com system-monitor.com n-able.com
+remote | Syncro | syncromsp.com syncroapi.com kabutoservices.com kabuto.io
+remote | Action1 | action1.com
+remote | Level | level.io
+remote | PDQ Connect | app.pdq.com cfcdn.pdq.com
+remote | Pulseway | pulseway.com
+remote | SuperOps | superops.ai
+remote | FleetDeck | fleetdeck.io
+remote | MeshCentral | meshcentral.com
+remote | ITarian (Comodo) | itarian.com cmdm.comodo.com mdmsupport.comodo.com dragonplatform.net
+remote | ISL Online | islonline.net islonline.com
+remote | DWService | dwservice.net
+remote | Getscreen | getscreen.me
+remote | HopToDesk | hoptodesk.com
+remote | ToDesk | todesk.com
+remote | Sunlogin / AweSun | sunlogin.oray.com client.oray.net aweray.com aweray.net
+remote | UltraViewer | ultraviewer.net
+remote | Supremo | supremocontrol.com
+remote | RemotePC | remotepc.com
+remote | Ammyy Admin | ammyy.com
+remote | AeroAdmin | aeroadmin.com
+remote | AnyViewer | anyviewer.com
+remote | Iperius Remote | iperiusremote.com iperius-rs.com
+remote | LiteManager | litemanager.com litemanager.ru
+remote | Remote Utilities | remoteutilities.com internetid.ru rmansys.ru
+remote | RuDesktop | rudesktop.ru
+remote | Parsec | parsec.app parsecgaming.com
+remote | Jump Desktop | jumpdesktop.com jumpto.me
+remote | RealVNC | vnc.com
+remote | Dataplicity | dataplicity.com
+remote | remote.it | remote.it =remote.it
+remote | ShellHub | shellhub.io
+remote | tmate | tmate.io
+tunnel | ngrok | ngrok-agent.com tunnel.ngrok.com tunnel.us.ngrok.com tunnel.eu.ngrok.com tunnel.ap.ngrok.com tunnel.au.ngrok.com tunnel.sa.ngrok.com tunnel.jp.ngrok.com tunnel.in.ngrok.com
+tunnel | Cloudflare Tunnel | argotunnel.com cftunnel.com =cftunnel.com =api.trycloudflare.com
+tunnel | localtunnel | localtunnel.me =localtunnel.me
+tunnel | Pinggy | pinggy.io
+tunnel | Serveo | =serveo.net
+tunnel | localhost.run | =localhost.run
+tunnel | bore | =bore.pub
+tunnel | playit.gg | playit.gg
+tunnel | zrok | zrok.io
+tunnel | LocalXpose | localxpose.io
+tunnel | Packetriot | packetriot.com pktriot.net
+tunnel | LocalToNet | localtonet.com
+tunnel | portmap.io | portmap.io
+tunnel | Microsoft dev tunnels (VS Code) | tunnels.api.visualstudio.com devtunnels.ms
+tunnel | ZeroTier | zerotier.com
+tunnel | NetBird | netbird.io
+tunnel | Twingate | twingate.com
+hosted | Cloudflare quick tunnels (trycloudflare.com) | trycloudflare.com
+hosted | ngrok | ngrok-free.app ngrok-free.dev ngrok.app ngrok.dev ngrok.io ngrok.pizza
+hosted | localtunnel (loca.lt) | loca.lt
+hosted | Pinggy | pinggy.link pinggy-free.link
+hosted | localhost.run | lhr.life lhr.rocks localhost.run
+hosted | Serveo | serveousercontent.com serveo.net
+hosted | playit.gg | ply.gg joinmc.link
+hosted | zrok | share.zrok.io
+hosted | LocalXpose | loclx.io
+hosted | portmap.io | portmap.host
+hosted | LocalToNet | localto.net
+bot | Telegram's bot service (api.telegram.org) | api.telegram.org
+bot | webhook.site | webhook.site
+bot | Pipedream / RequestBin | pipedream.net requestbin.com requestbin.net
+bot | Request Catcher | requestcatcher.com
+bot | Beeceptor | beeceptor.com
+bot | smee.io | smee.io
+callback | Interactsh | oast.fun oast.pro oast.live oast.site oast.online oast.me interact.sh interactsh.com
+callback | Burp Collaborator | oastify.com burpcollaborator.net
+callback | dnslog.cn | dnslog.cn
+callback | CEYE | ceye.io
+shared | Discord | =discord.com =canary.discord.com =ptb.discord.com app:discord.gg
+shared | Discord (old address, discordapp.com) | =discordapp.com app:discord.gg
+shared | Pastebin | pastebin.com
+shared | paste.ee | paste.ee
+shared | Hastebin | hastebin.com
+shared | Rentry | rentry.co rentry.org
+shared | dpaste | dpaste.com dpaste.org
+shared | PrivateBin | privatebin.net
+shared | 0bin | 0bin.net
+shared | paste.rs | paste.rs
+shared | termbin | termbin.com
+shared | ix.io | ix.io
+shared | sprunge | sprunge.us
+shared | pastes.io | pastes.io
+shared | JustPaste.it | justpaste.it
+shared | ControlC | controlc.com
+shared | paste.gg | paste.gg
+shared | transfer.sh | transfer.sh
+shared | file.io | file.io
+shared | Gofile | gofile.io
+shared | Catbox | catbox.moe
+shared | 0x0.st | 0x0.st
+shared | temp.sh | temp.sh
+shared | bashupload | bashupload.com
+shared | OSHI | oshi.at
+shared | tmpfiles.org | tmpfiles.org
+shared | Uguu | uguu.se
+shared | Pixeldrain | pixeldrain.com
+shared | Filebin | filebin.net
+shared | MEGA | mega.nz mega.co.nz mega.io
+iplookup | ipify | ipify.org
+iplookup | ifconfig.me | ifconfig.me ifconfig.co ifconfig.io
+iplookup | ip-api.com | ip-api.com
+iplookup | icanhazip | icanhazip.com
+iplookup | ipinfo.io | ipinfo.io
+iplookup | Amazon's checkip | checkip.amazonaws.com
+iplookup | Dyn's checkip | checkip.dyndns.org checkip.dyndns.com
+iplookup | myexternalip | myexternalip.com
+iplookup | wtfismyip | wtfismyip.com
+iplookup | ipecho | ipecho.net
+iplookup | ident.me | ident.me
+iplookup | myip.com | myip.com
+iplookup | ip.sb | ip.sb
+iplookup | seeip | seeip.org
+iplookup | ipwho.is | ipwho.is ipwhois.app
+iplookup | ipapi.co | ipapi.co
+iplookup | geoplugin | geoplugin.net
+iplookup | jsonip | jsonip.com
+iplookup | ip.me | ip.me
+iplookup | DB-IP's API | api.db-ip.com
+iplookup | whatismyipaddress | whatismyipaddress.com
+"""
+SVC_KIND = {"remote": "remote_tool", "tunnel": "tunnel", "hosted": "tunnel_site", "bot": "drop_site",
+            "shared": "drop_site", "callback": "callback"}
+# A maker's website, not its tool (remote / tunnel / hosted names only)
+SITE_LABELS = {"www", "support", "help", "docs", "doc", "documentation", "blog", "community", "kb", "status", "store",
+               "shop", "forum", "forums", "learn", "university", "academy", "news", "careers", "developer", "developers"}
+SVC_REARM_DAYS = 30      # unused this long, then used again: reported again
+SVC_SENT_MIN = 8000      # one connection that sent this much, and more than it received, "sent data" (a page visit never does)
+SVC_SETTLED_H = 72       # a "different program" needs the service known on the device this long ...
+SVC_SETTLED_N = 5        # ... and this many connections
+# Suricata's remote-access rules name a tool in their text: which watched service that is (its first server name)
+SIG_WORDS = {"anydesk": "anydesk.com", "teamviewer": "teamviewer.com", "screenconnect": "screenconnect.com",
+             "connectwise": "screenconnect.com", "splashtop": "splashtop.com", "rustdesk": "rustdesk.com",
+             "atera": "atera.com", "logmein": "logmein.com", "netsupport": "netsupportsoftware.com",
+             "zoho assist": "zohoassist.com", "centrastage": "centrastage.net", "syncro": "syncromsp.com",
+             "pulseway": "pulseway.com", "getscreen": "getscreen.me", "itarian": "itarian.com", "ngrok": "ngrok-agent.com"}
+
+
+def _load_watched():
+    exact, suffix, by_id = {}, {}, {}
+    for line in WATCHED.strip().splitlines():
+        cls, name, pats = (x.strip() for x in line.split("|"))
+        pats = pats.split()
+        app = next((p[4:] for p in pats if p.startswith("app:")), None)
+        pats = [p for p in pats if not p.startswith("app:")]
+        svc = {"cls": cls, "name": name, "id": pats[0].lstrip("="), "app": app}
+        by_id[svc["id"]] = svc
+        for p in pats:
+            (exact if p.startswith("=") else suffix)[p.lstrip("=")] = svc
+    return exact, suffix, by_id
+
+
+SVC_EXACT, SVC_SUFFIX, SVC_BY_ID = _load_watched()
+_WATCHED_CACHE = {}
+
+
+def watched(host):
+    """The watched service a server name belongs to, or None."""
+    h = (host or "").strip(".").lower()
+    if h in _WATCHED_CACHE:
+        return _WATCHED_CACHE[h]
+    svc = SVC_EXACT.get(h)
+    if not svc and h and not re.fullmatch(r"[0-9.]+|[0-9a-f:]+", h):
+        parts = h.split(".")
+        for i in range(len(parts) - 1):  # the longest name first: share.zrok.io before zrok.io
+            svc = SVC_SUFFIX.get(".".join(parts[i:]))
+            if svc:
+                if svc["cls"] in ("remote", "tunnel", "hosted") and (h == reg_domain(h) or parts[0] in SITE_LABELS):
+                    svc = None  # the maker's website
+                break
+    if len(_WATCHED_CACHE) < 200000:
+        _WATCHED_CACHE[h] = svc
+    return svc
+
+
+def tls_stack(ja4):
+    """Which TLS software made a connection: the cipher-list part of its JA4. The whole fingerprint changes when a
+    session is resumed; this part stays the same for one program family (a browser, Python, Go, Windows' own)."""
+    m = re.fullmatch(r"[tq]\w{9}_([0-9a-f]{12})_[0-9a-f]{12}", ja4 or "")
+    return m.group(1) if m else None
+
+
+def svc_note(hits, dev, svc, host, sent=0, recv=0, ts=None, stack=None, n=1, sig=None, dns=0, still_open=0):
+    h = hits.get((dev, svc["id"]))
+    if h is None:
+        h = hits[(dev, svc["id"])] = {"svc": svc, "n": 0, "sent": 0, "recv": 0, "hosts": collections.Counter(),
+                                      "stacks": {}, "shaped": False, "sigs": set(), "dns": 0, "open": 0,
+                                      "ts": ts, "last": ts}
+    shaped = sent >= SVC_SENT_MIN and sent > recv
+    h["n"] += n
+    h["sent"] += sent
+    h["recv"] += recv
+    h["dns"] += dns
+    h["open"] += still_open
+    h["shaped"] = h["shaped"] or shaped
+    if host:
+        h["hosts"][host] += n or dns or still_open or 1
+    if stack:
+        h["stacks"][stack] = h["stacks"].get(stack, False) or shaped
+    if sig:
+        h["sigs"].add(sig)
+    if ts:
+        h["ts"] = min(h["ts"] or ts, ts)
+        h["last"] = max(h["last"] or ts, ts)
+    return h
+
+
+def suricata_remote(since):
+    """Suricata's own remote-access detections since a time: [(ts, src, dst, signature, sid)]. ET's REMOTE_ACCESS
+    rules recognise the tools' own protocols (a self-hosted ScreenConnect, NetSupport or SimpleHelp server has no
+    vendor name to look for), but rate them low, so by themselves they never reach the phone. Rules that only saw a
+    name (a DNS lookup, a TLS server name) are left out: the table above does names, and unlike those rules it
+    doesn't count a visit to the maker's website."""
+    out = []
+    for p in [EVE] + sorted(glob.glob(EVE + ".*")):
+        try:
+            if os.path.getmtime(p) < since:
+                continue
+            opener = gzip.open if p.endswith(".gz") else open
+            with opener(p, "rt", errors="replace") as f:
+                for line in f:
+                    if "REMOTE_ACCESS" not in line or '"event_type":"alert"' not in line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                        t = dt.datetime.strptime(e["timestamp"], "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
+                    except (ValueError, KeyError):
+                        continue
+                    a = e.get("alert") or {}
+                    sig = a.get("signature") or ""
+                    if (t < since or not re.match(r"(ET|GPL) REMOTE_ACCESS ", sig)
+                            or re.search(r"DNS (Lookup|Query)|TLS SNI|Domain", sig)):
+                        continue
+                    out.append((t, e.get("src_ip") or "", e.get("dest_ip") or "", sig, a.get("signature_id")))
+        except (OSError, EOFError):
+            continue
+    return out
+
+
+_REMOTE = None
+
+
+def remote_alerts(since):
+    """suricata_remote, read once per run (the hours of a backlog come oldest first)."""
+    global _REMOTE
+    if _REMOTE is None or since < _REMOTE[0]:
+        _REMOTE = (since, suricata_remote(since))
+    return [a for a in _REMOTE[1] if a[0] >= since]
+
+
+def sig_service(sig, sid):
+    """The watched service a Suricata remote-access rule is about; one made up from the rule itself when it names
+    none of them (a tunnelled RDP session, a SimpleHelp or NetSupport check-in)."""
+    low = sig.lower()
+    for word, service in SIG_WORDS.items():
+        if word in low:
+            return SVC_BY_ID[service]
+    name = re.sub(r"^(ET|GPL) REMOTE_ACCESS\s+", "", sig).strip()
+    return {"cls": "remote", "name": name, "id": f"suricata.{sid}", "app": None, "by_rule": True}
+
+
+def service_inputs(files):
+    """What collect_services needs from one set of Zeek logs (an archived hour, or the hour in progress)."""
+    x = {"conns": list(hour_logs(files, "conn")), "uid_host": {}, "uid_ja4": {}, "uid_ends": {}, "ip_name": {},
+         "svc_dns": collections.Counter(), "long_rows": list(hour_logs(files, "conn_long"))}
+    for kind, field in (("ssl", "server_name"), ("http", "host")):
+        for r in hour_logs(files, kind):
+            if r.get(field):
+                x["uid_host"][r["uid"]] = r[field].lower()
+                x["uid_ends"][r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"))
+            if kind == "ssl" and r.get("ja4"):
+                x["uid_ja4"][r["uid"]] = r["ja4"]
+    for r in hour_logs(files, "dns"):
+        q, o = (r.get("query") or "").lower(), r.get("id.orig_h")
+        for a in r.get("answers") or []:
+            if re.fullmatch(r"[0-9.]+|[0-9a-f:]+", a or ""):
+                x["ip_name"][(o, a)] = q
+        if watched(q):
+            x["svc_dns"][(o, q)] += 1
+    return x
+
+
+def collect_services(conns, routers, uid_host, uid_ja4, ip_name, svc_dns=None, alerts=(), uid_ends=None,
+                     long_rows=(), dev_of=None):
+    """One set of logs' contacts with watched services: ({(device, service id): hit}, {device: its IP},
+    {device: the domains it reached}).
+    A server name comes from the connection itself (TLS or HTTP). The name a device looked up just before is used
+    only where the tool has no name in its traffic (remote-control tools, tunnels, anything off the web ports):
+    many sites share an address, and a lookup alone proves nothing. The exception is the attack-test callback
+    services, where the lookup IS the signal.
+    Zeek writes a connection's record when it ends, and a remote-control session can last hours. So a connection
+    that is still open counts too: its TLS or HTTP record (written at the start), or Zeek's "open 10+ minutes"
+    record. Not for the chat, paste and file-drop services, where how much was sent decides what it means."""
+    hits, dev_ip, doms = {}, {}, collections.defaultdict(set)
+    seen = set()
+    for r in conns:
+        seen.add(r["uid"])
+        o, resp, mac = r["id.orig_h"], r["id.resp_h"], (r.get("orig_l2_addr") or "").lower()
+        if not is_internal(o) or mac in routers or is_internal(resp) or not is_public(resp):
+            continue
+        dev = mac or o
+        dev_ip[dev] = o
+        host = uid_host.get(r["uid"])
+        if host:
+            doms[dev].add(reg_domain(host))
+        svc = watched(host)
+        if not svc and not host:
+            host = ip_name.get((o, resp))
+            svc = watched(host)
+            if svc and not (svc["cls"] in ("remote", "tunnel") or r.get("id.resp_p") not in (80, 443)):
+                svc = None
+        if not svc or r.get("conn_state") not in ESTABLISHED:
+            continue
+        svc_note(hits, dev, svc, host, r.get("orig_bytes") or 0, r.get("resp_bytes") or 0, r.get("ts"),
+                 tls_stack(uid_ja4.get(r["uid"])))
+    ip_dev = {ip: dev for dev, ip in dev_ip.items()}
+
+    def device(ip):
+        dev = ip_dev.get(ip) or (dev_of(ip) if dev_of else None) or ip
+        dev_ip.setdefault(dev, ip)
+        return dev
+
+    still = {}  # uid -> (client, server, port, ts, name): open connections, the TLS/HTTP record first
+    for uid, (o, resp, port, ts) in (uid_ends or {}).items():
+        if uid not in seen:
+            still[uid] = (o, resp, port, ts, uid_host.get(uid))
+    for r in long_rows:
+        if r.get("uid") not in seen and r.get("uid") not in still:
+            still[r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"), None)
+    for o, resp, port, ts, host in still.values():
+        if not is_internal(o or "") or o in GATEWAYS or not is_public(resp or ""):
+            continue
+        svc = watched(host)
+        if not svc and not host:
+            host = ip_name.get((o, resp))
+            svc = watched(host)
+            if svc and not (svc["cls"] in ("remote", "tunnel") or port not in (80, 443)):
+                svc = None
+        if svc and svc["cls"] != "shared":
+            svc_note(hits, device(o), svc, host, ts=ts, n=0, still_open=1)
+    for (o, q), n in (svc_dns or {}).items():
+        svc = watched(q)
+        if svc and svc["cls"] == "callback" and is_internal(o or "") and o not in GATEWAYS:
+            dev = device(o)
+            if (dev, svc["id"]) not in hits:
+                svc_note(hits, dev, svc, q, n=0, dns=n)
+    for t, src, dst, sig, sid in alerts:
+        home, other = (src, dst) if is_internal(src) else (dst, src)
+        if not is_internal(home) or home in GATEWAYS or not is_public(other):
+            continue  # between two home devices (your own remote-desktop session), or nothing of ours
+        h = svc_note(hits, device(home), sig_service(sig, sid), None, ts=t, n=0, sig=sig)
+        h["other"] = other
+    return hits, dev_ip, doms
+
+
+def svc_severity(cls, iot, guest, shaped, app, lookup):
+    """How loud a first use is. Remote control, tunnels, tunnel addresses, bot services and callbacks: medium (the
+    phone). Services people also use by hand (Discord, paste and file-drop sites): medium only when data was sent
+    and the real app wasn't running, else a low note. One step up for a smart-home device, for a bot service that
+    was sent a file, and for either leak class together with a first-ever "what is my IP" check (what a password
+    stealer does first). A guest's device: a low note, whatever it was."""
+    sev = ("medium" if shaped and not app else "low") if cls == "shared" else "medium"
+    if sev == "medium" and (iot or (cls in ("bot", "shared") and lookup) or (cls == "bot" and shaped)):
+        sev = "high"
+    return "low" if guest else sev
+
+
+def _amount(b):
+    return f"{b / 1e6:.1f} MB" if b >= 1e6 else f"{b / 1e3:.0f} KB"
+
+
+def svc_traffic(h):
+    host = h["hosts"].most_common(1)[0][0] if h["hosts"] else None
+    if h["n"]:
+        more = f" and {len(h['hosts']) - 1} more" if len(h["hosts"]) > 1 else ""
+        return (f"{h['n']} connection{'s' if h['n'] != 1 else ''} to {host}{more}, {_amount(h['sent'])} sent, "
+                f"{_amount(h['recv'])} received")
+    if h.get("open"):
+        return f"a connection to {host} that is still open"
+    if h["dns"]:
+        return f"{h['dns']} lookup{'s' if h['dns'] != 1 else ''} of {host}, no connection seen"
+    sig = sorted(h["sigs"])[0] if h["sigs"] else "a remote-access rule"
+    return f"Suricata recognised its traffic (\"{sig}\")" + (f", with {with_owner(h['other'])}" if h.get("other") else "")
+
+
+def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None):
+    """The finding's sentence. how: "first", "again" (after SVC_REARM_DAYS), "program" (a different program on a
+    device that already uses the service) or "baseline" (already in use when the check started)."""
+    svc, name, traffic = h["svc"], h["svc"]["name"], svc_traffic(h)
+    cls = svc["cls"]
+    what = {"remote": "a remote-control program", "tunnel": "a tunnel service", "hosted": "a tunnel address",
+            "bot": "a service only programs talk to", "shared": "a chat, paste or file-drop service",
+            "callback": "an attack-test callback service"}[cls]
+    if how == "baseline":
+        if svc.get("by_rule"):
+            what = "remote control, by Suricata's rule"
+        return (f"{who} was already using {name} ({what}) when this check started: {traffic}"
+                f"{f' since {since}' if since else ''}. If someone here set that up, mark it normal; if nobody did, "
+                f"look into it.")
+    if svc.get("by_rule"):
+        lead = f"{who} made a connection Suricata recognises as remote control ({name})"
+        traffic = f"with {with_owner(h['other'])}" if h.get("other") else "seen by its rule"
+    elif how == "program":
+        lead = f"A different program on {who} talked to {name}"
+    elif cls == "remote":
+        lead = f"{who} started using {name}, a remote-control program"
+    elif cls == "tunnel":
+        lead = f"{who} opened a tunnel through {name}"
+    elif cls == "hosted":
+        lead = f"{who} connected to an address served through {name}"
+    elif cls == "callback":
+        lead = f"{who} contacted {name}, an attack-test callback service"
+    elif cls == "bot":
+        lead = f"{who} talked to {name}"
+    else:
+        lead = f"{who} sent data to {name}" if h["shaped"] else f"{who} used {name}"
+    if how == "again":
+        lead += f" (not used for {days} days before this)"
+    elif how == "first" and cls in ("bot", "shared"):
+        lead += " for the first time"
+    out = f"{lead}: {traffic}. "
+    if how == "program":
+        out += (f"It isn't the app or browser that has used {name} here until now (TLS software {stack}): a new tool "
+                f"or game with it built in, or a program quietly posting data out.")
+    elif cls == "remote":
+        out += ("Someone outside can see or control this device with it. Expected if someone here set it up or is "
+                "being helped by a person they know; a stranger who asked for it is a scam.")
+    elif cls == "tunnel":
+        out += ("A tunnel lets the internet reach a program on this device, or this device join a private network, "
+                "around the router's firewall. Expected for a game server or developer tool someone here runs; it is "
+                "also how an intruder keeps a way back in.")
+    elif cls == "hosted":
+        out += ("Anyone can create such an address in seconds: often a friend's demo or game server, and a favourite "
+                "for phishing pages and malware downloads.")
+    elif cls == "callback":
+        out += ("These addresses exist to prove that a command ran on a device. Security testers use them, and so do "
+                "attackers checking that a break-in worked. Expected only if someone here ran a security scan from "
+                "this device.")
+    elif cls == "bot":
+        out += ("People don't browse there: it is a script or smart-home integration someone here set up, or "
+                "malware sending out what it collected.")
+    elif h["shaped"]:
+        out += ("Fine if someone here just uploaded or pasted something there; it is also how stolen files and "
+                "passwords leave.")
+    else:
+        out += "Nothing more than a normal visit was sent; noted so that a later change stands out."
+    if how != "program" and cls == "bot" and h["shaped"]:
+        out += " It sent more than it received."
+    if lookup and cls in ("bot", "shared"):
+        out += (f" The device also checked its own public address within the hour ({lookup}, which it had never used): "
+                f"what a password stealer does first.")
+    return out
+
+
+def service_findings(c, names, hits, dev_ip, hour_end, mode="alert", apps=None, count=True):
+    """Remember each device's use of the watched services and report what is new.
+    mode "alert": the normal check. "note": the first days of a new install, where everything is new (low notes,
+    nothing on the phone). "silent": reading old logs to learn what is already in use (seed_services).
+    count=False (the 5-minute check, which reads the same hour again and again): rows and findings are made, but
+    the totals are left to the hourly check."""
+    made = 0
+
+    def first_lookup(dev):
+        """The "what is my IP" service this device used for the first time ever within the last hour, if any."""
+        r = c.execute("SELECT name FROM svcseen WHERE device=? AND cls='iplookup' AND first >= ? ORDER BY first LIMIT 1",
+                      (dev, hour_end - 4200)).fetchone()
+        return r[0] if r else None
+
+    # the IP-lookup services first, so that a leak found in the same pass can see them
+    for (dev, sid), h in sorted(hits.items(), key=lambda kv: (kv[1]["svc"]["cls"] != "iplookup", kv[0])):
+        svc = h["svc"]
+        row = c.execute("SELECT first, last, n, stacks FROM svcseen WHERE device=? AND service=?", (dev, sid)).fetchone()
+        cls, ip = svc["cls"], dev_ip.get(dev) or dev
+        if ip in SENSOR_IPS:
+            continue  # the sensor's own feed downloads and tests: not remembered, not reported
+        t0, t1 = h["ts"] or hour_end, h["last"] or hour_end
+        host = h["hosts"].most_common(1)[0][0] if h["hosts"] else ""
+        rule = sorted(h["sigs"])[0] if h["sigs"] else ""
+        known = set((row[3] or "").split()) if row else set()
+        new_stacks = [s for s in h["stacks"] if s not in known]
+        stacks = " ".join(sorted(known | set(h["stacks"]))[:60])
+        n, sent, recv = (h["n"] or h["dns"] or len(h["sigs"]) or h["open"], h["sent"], h["recv"]) if count else (0, 0, 0)
+        if row:
+            c.execute("UPDATE svcseen SET last=MAX(last, ?), n=n+?, sent=sent+?, recv=recv+?, stacks=?, "
+                      "host=COALESCE(NULLIF(?, ''), NULLIF(host, ''), ?) WHERE device=? AND service=?",
+                      (t1, n, sent, recv, stacks, host, rule, dev, sid))
+        else:
+            c.execute("INSERT INTO svcseen VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (dev, sid, cls, svc["name"], t0, t1, n, sent, recv, stacks, host or rule))
+        if cls == "iplookup" or mode == "silent":
+            continue
+        who = names.label(dev, dev_ip.get(dev))
+        kind, key = SVC_KIND[cls], f"{SVC_KIND[cls]}|{dev}|{sid}"
+        iot, guest = SITE.is_iot(ip), SITE.is_guest(ip)
+        again = row is not None and t0 - row[1] > SVC_REARM_DAYS * 86400
+        if row is None or again:
+            if mode == "note":
+                if cls != "shared":
+                    made += finding(c, "low", kind, dev, svc_text(who, h, "baseline"), key=key,
+                                    dedupe_h=24 * SVC_REARM_DAYS)
+                continue
+            app = bool(svc.get("app") and apps and svc["app"] in (apps.get(dev) or ()))
+            lookup = first_lookup(dev)
+            sev = svc_severity(cls, iot, guest, h["shaped"], app, lookup)
+            text = svc_text(who, h, "again" if again else "first", lookup if sev == "high" or cls == "bot" else None,
+                            days=int((t0 - row[1]) / 86400) if again else None)
+            made += finding(c, sev, kind, dev, text, key=key, dedupe_h=24 * SVC_REARM_DAYS)
+        elif (new_stacks and cls in ("bot", "shared") and mode == "alert" and known
+              and t0 - row[0] >= SVC_SETTLED_H * 3600 and row[2] >= SVC_SETTLED_N):
+            # A program this device never used for this service before (told apart by its TLS software). The device
+            # is known to use the service, so only this can show a stealer posting to Discord from a PC that has
+            # Discord. Loud only when that program also sent data or checked its public address first.
+            for s in new_stacks:
+                lookup = first_lookup(dev)
+                sev = "medium" if (h["stacks"][s] or lookup) else "low"
+                sev = "low" if guest else ("high" if sev == "medium" and iot else sev)
+                made += finding(c, sev, kind, dev, svc_text(who, h, "program", lookup, stack=s),
+                                key=f"{kind}|{dev}|{sid}|{s}", dedupe_h=24 * SVC_REARM_DAYS)
+    return made
+
+
+def _device_of(c):
+    return lambda ip: (c.execute("SELECT key FROM devices WHERE ip=? ORDER BY last DESC LIMIT 1", (ip,)).fetchone()
+                       or (None,))[0]
+
+
+def seed_services(c, names):
+    """Once, when this check is new on a sensor that already has logs: read the archived hours to learn which
+    watched services each device already uses, without alerting. What turns up is listed once as low notes
+    ("was already using ..."), so you see it in the console and nothing buzzes. Only the last SVC_REARM_DAYS days
+    are read: anything unused for longer counts as new again anyway.
+    Reading weeks of logs takes minutes, so nothing is written until that is done. Then it all goes in as one short
+    transaction, and only if no other run (the hourly one, the 5-minute one) got there first."""
+    if c.execute("SELECT 1 FROM meta WHERE k='svc_seeded'").fetchone():
+        return None
+    done = {h for (h,) in c.execute("SELECT hour FROM processed")}
+    since = now() - SVC_REARM_DAYS * 86400
+    hours = [(h, f) for h, f in sorted(archived_hours().items(), key=lambda kv: kv[1]["_end"])
+             if h in done and "conn" in f and f["_end"] >= since]  # hours not processed yet get the normal check
+    alerts = suricata_remote(hours[0][1]["_end"] - 7200) if hours else []
+    dev_of, found = _device_of(c), []
+    for hour, files in hours:
+        x = service_inputs(files)
+        end = files["_end"]
+        hits, dev_ip, _ = collect_services(x["conns"], router_macs(x["conns"]), x["uid_host"], x["uid_ja4"],
+                                           x["ip_name"], x["svc_dns"], [a for a in alerts if end - 3600 < a[0] <= end],
+                                           x["uid_ends"], x["long_rows"], dev_of)
+        if hits:
+            found.append((hits, dev_ip, end))
+    if c.execute("INSERT OR IGNORE INTO meta VALUES('svc_seeded', ?)", (str(now()),)).rowcount != 1:
+        c.commit()
+        return None  # another run finished first: its list stands
+    for hits, dev_ip, end in found:
+        service_findings(c, names, hits, dev_ip, end, mode="silent")
+    n = 0
+    ips = dict(c.execute("SELECT key, ip FROM devices"))
+    for dev, sid, cls, name, first, cnt, sent, recv, host in c.execute(
+            "SELECT device, service, cls, name, first, n, sent, recv, host FROM svcseen "
+            "WHERE cls NOT IN ('iplookup', 'shared') ORDER BY first").fetchall():
+        if (ips.get(dev) or dev) in SENSOR_IPS:
+            continue
+        by_rule = (host or "").startswith(("ET ", "GPL "))  # known only from a Suricata rule
+        h = {"svc": SVC_BY_ID.get(sid) or {"cls": cls, "name": name, "id": sid, "by_rule": True},
+             "n": 0 if by_rule else cnt, "sent": sent, "recv": recv, "dns": 0, "open": 0, "shaped": False,
+             "hosts": collections.Counter() if by_rule else collections.Counter({host: cnt}),
+             "sigs": {host} if by_rule else set()}
+        d = dt.datetime.fromtimestamp(first)
+        n += finding(c, "low", SVC_KIND[cls], dev,
+                     svc_text(names.label(dev, ips.get(dev)), h, "baseline", since=f"{d:%b} {d.day}"),
+                     key=f"{SVC_KIND[cls]}|{dev}|{sid}", dedupe_h=24 * SVC_REARM_DAYS)
+    c.commit()
+    return len(hours), n
+
+
+def services_now(c, names):
+    """The same check on the hour in progress, every 5 minutes (ids-services.timer). The hourly run reads an hour
+    after Zeek closes it, so a remote-control session would be reported an hour or two after it began: too late to
+    hang up on a scammer. Here it is a few minutes."""
+    cur = os.path.join(LOGDIR, "current")
+    files = {k: os.path.join(cur, k + ".log") for k in ("conn", "ssl", "http", "dns", "conn_long")}
+    x = service_inputs({k: p for k, p in files.items() if os.path.exists(p)})
+    t = now()
+    hits, dev_ip, doms = collect_services(x["conns"], router_macs(x["conns"]), x["uid_host"], x["uid_ja4"],
+                                          x["ip_name"], x["svc_dns"], suricata_remote(t - 3900), x["uid_ends"],
+                                          x["long_rows"], _device_of(c))
+    learning = t - first_run(c) < LEARN_DESTS_H * 3600
+    made = service_findings(c, names, hits, dev_ip, t, mode="note" if learning else "alert", apps=doms, count=False)
+    c.commit()
+    return len(hits), made
+
+
 # ---------------------------------------------------------------- hourly checks
 
 def router_macs(conns):
@@ -404,10 +1027,12 @@ def analyze_hour(c, names, hour, files, geo):
             dhcp_names[mac] = r.get("host_name") or r.get("client_fqdn")
     uid_host = {}
     uid_ja4 = {}
+    uid_ends = {}  # uid -> (client, server, port, ts): a connection still open has no conn record yet
     for kind, field in (("ssl", "server_name"), ("http", "host")):
         for r in hour_logs(files, kind):
             if r.get(field):
                 uid_host[r["uid"]] = r[field].lower()
+                uid_ends[r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"))
             if kind == "ssl" and r.get("ja4"):
                 uid_ja4[r["uid"]] = r["ja4"]
     ip_name = {}  # (client, answer ip) -> query name
@@ -415,10 +1040,13 @@ def analyze_hour(c, names, hour, files, geo):
     long_q = collections.Counter()
     ext_dns = collections.Counter()
     dnsq, nxc = collections.Counter(), collections.Counter()  # per client IP, for the learning model
+    svc_dns = collections.Counter()  # (client IP, name) for lookups of watched services
     for r in hour_logs(files, "dns"):
         q = (r.get("query") or "").lower()
         o = r.get("id.orig_h")
         dnsq[o] += 1
+        if watched(q):
+            svc_dns[(o, q)] += 1
         if lookup_zone(q):
             continue  # a reputation lookup (Zeek's malware-hash check): "no such name" means "not known bad"
         if r.get("rcode_name") == "NXDOMAIN":
@@ -598,6 +1226,15 @@ def analyze_hour(c, names, hour, files, geo):
             finding(c, "medium" if iot else "info", "new_software", dev,
                     f"{label(dev)} used TLS software it never used before (JA4 {ja4}) to reach {host}"
                     + (" — unusual for a smart-home device" if iot else ""), key=f"ja4|{dev}|{ja4}", dedupe_h=24 * 365)
+
+    # Watched services: a device's first use of a remote-control tool, a tunnel, or one of the places stolen data
+    # leaves through. The 5-minute check (services_now) usually got there first; this adds the totals.
+    s_hits, s_ip, s_doms = collect_services(
+        conns, routers, uid_host, uid_ja4, ip_name, svc_dns,
+        [a for a in remote_alerts(end - 3600) if a[0] <= end], uid_ends,
+        hour_logs(files, "conn_long"), _device_of(c))
+    service_findings(c, names, s_hits, dict(s_ip, **dev_ip), end, mode="note" if learning_dst else "alert",
+                     apps=s_doms)
 
     # Newly registered domains (WhoisDS, last 14 days; ids-intel-update keeps them in nrd.db)
     if dev_hosts and os.path.exists(NRD_DB):
@@ -1080,9 +1717,25 @@ def main():
     ap.add_argument("--daily", action="store_true", help="write the daily report")
     ap.add_argument("--reprocess", action="store_true", help="forget which hours were processed")
     ap.add_argument("--learn", action="store_true", help="run the learning model even with no new hours")
+    ap.add_argument("--services", action="store_true",
+                    help="only check the hour in progress for remote-control tools, tunnels and drop services")
     a = ap.parse_args()
     c = db()
     names = Names()
+    try:
+        seeded = seed_services(c, names)
+        if seeded and seeded[0]:
+            print(f"watched services: learned what is already in use from {seeded[0]} hour(s) of logs, "
+                  f"{seeded[1]} note(s)")
+        if a.services:
+            n, made = services_now(c, names)
+            print(f"watched services, hour in progress: {n} in use, {made} new finding(s)")
+            return
+    except sqlite3.OperationalError as e:
+        if not a.services:
+            raise
+        print(f"watched services, hour in progress: skipped ({e})")  # the hourly run held the database: the next
+        return                                                        # try is 5 minutes away
     geo = None
     try:
         import maxminddb

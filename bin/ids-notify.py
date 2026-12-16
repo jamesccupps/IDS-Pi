@@ -277,7 +277,11 @@ def collect(cursor, now, names, hits=None):
                      "new_software": "New software on a device", "ja4_malware": "Known-malware fingerprint",
                      "new_domain": "Newly registered domain", "notice": "Zeek notice",
                      "unknown_to_unifi": "Device UniFi doesn't know", "ip_conflict": "One IP address, two devices",
-                     "unifi_block_leak": "A UniFi block isn't working"
+                     "unifi_block_leak": "A UniFi block isn't working",
+                     "remote_tool": "Remote-control program in use", "tunnel": "Tunnel opened from inside",
+                     "tunnel_site": "Connected to a tunnel address",
+                     "drop_site": "Bot, paste or file-drop service used",
+                     "callback": "Callback to an attack-testing service"
                      }.get(kind, kind.replace("_", " ").capitalize())
             m = NOTICE_RE.match(detail) if kind == "notice" else None
             if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest

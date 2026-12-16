@@ -314,6 +314,12 @@ async function pageInsights() {
       <div class="card"><h2>DNS servers outside your network <span class="r dim">bypassing your router's DNS</span></h2>${table([{ h: "Device", f: dev }, { h: "Server", cls: "mono", f: x => `<span class="flag">${flag(x.cc)}</span> ${esc(x.resp_h)}:${x.resp_p}${x.resp_p === 853 ? ' <span class="chip">encrypted</span>' : ""}` }, { h: "Conns", num: 1, f: x => fmtN(x.n) }], r.resolvers, { empty: "None: everything uses your own DNS" })}</div>
       <div class="card"><h2>Encrypted DNS (DoH) <span class="r dim">lookups your router and this sensor can't see</span></h2>${table([{ h: "Device", f: dev }, { h: "Provider", cls: "mono", f: x => esc(x.host) }, { h: "Conns", num: 1, f: x => fmtN(x.n) }], r.doh, { empty: "None seen" })}</div>
     </div>
+    <div class="card" style="margin-top:14px"><h2>Remote control, tunnels and drop services <span class="r dim">what each device has used; a first use is a finding</span></h2>${table([
+      { h: "Device", s: x => (x.dev_name || "").toLowerCase(), f: x => x.mac ? devLink(x.mac, x.dev_name) : esc(x.dev_name || "") },
+      { h: "Service", s: x => (x.name || "").toLowerCase(), f: x => `${esc(x.name)} <span class="faint mono">${esc(x.host || "")}</span>` },
+      { h: "What", cls: "dim", s: x => x.what || "", f: x => esc(x.what || "") },
+      { h: "First seen", s: x => +x.first || 0, f: x => esc(ago(x.first)) }, { h: "Last seen", s: x => +x.last || 0, f: x => esc(ago(x.last)) },
+      { h: "Conns", num: 1, s: x => +x.n || 0, f: x => fmtN(x.n) }], r.watched || [], { scroll: true, id: "ins-watched", empty: "None seen yet" })}</div>
     <div class="card" style="margin-top:14px"><h2>Services on your network <span class="r dim">what devices offer each other</span></h2>${table([
       { h: "Device", s: x => (x.name || x.resp_h || "").toLowerCase(), f: x => who(x.name, x.resp_h) }, { h: "Port", cls: "mono", s: x => +x.resp_p || 0, f: x => `${x.resp_p}/${esc(x.proto)}` },
       { h: "Service", cls: "dim", s: x => x.service || "", f: x => esc(x.service || "") }, { h: "Clients", num: 1, s: x => +x.clients || 0, f: x => x.clients }, { h: "Conns", num: 1, s: x => +x.n || 0, f: x => fmtN(x.n) }], r.services, { scroll: true, id: "ins-services" })}</div>
@@ -1226,6 +1232,7 @@ async function pageHelp() {
       <ul><li><b>Suricata</b> matches the traffic against about 65,000 known-bad patterns: the <a href="#/alerts">Alerts</a>.</li>
       <li><b>Zeek</b> logs every connection, DNS lookup and TLS handshake: <a href="#/search">Search</a>, <a href="#/devices">Devices</a>, <a href="#/insights">Insights</a>.</li>
       <li>Every hour a <b>behaviour analysis</b> and a <b>learning model</b> look for what signatures miss: new devices, scans, big uploads, check-ins on a timer, devices acting unlike themselves: the <a href="#/findings">Findings</a>.</li>
+      <li>Every 5 minutes it checks for a device's <b>first use</b> of a remote-control program, a tunnel, or a bot, paste or file-drop service: what a scam caller, an intruder or a password stealer uses, and no threat list calls bad.</li>
       <li>It keeps <b>every packet</b> for a few days and each detection's packets for 90 days: <a href="#/evidence">Evidence</a>, <a href="#/capture">Capture</a>.</li></ul></div>
     <div class="card help"><h2>When something needs attention</h2>
       <ol><li>Read the item on the <a href="#/overview">Overview</a>: which device, talking to what.</li>
@@ -1235,10 +1242,11 @@ async function pageHelp() {
         <ul><li><b>Acknowledge</b>: seen it; it comes back if it happens again.</li>
         <li><b>Snooze</b>: hide it for an hour or a day, even if it repeats.</li>
         <li><b>It's normal</b>: never alert about this again (a rule you can remove in <a href="#/settings">Settings</a>).</li>
-        <li>Really suspicious? Unplug the device or block it on your router, and keep its evidence (<b>Keep</b> on the Evidence page).</li></ul></li></ol></div>
+        <li>Really suspicious? Unplug the device or block it on your router, and keep its evidence (<b>Keep</b> on the Evidence page).</li></ul></li>
+      <li><b>"Remote-control program in use"</b> while someone is on the phone with "support", "the bank" or "Microsoft": that is the scam. Hang up, close the program, and take the computer off the network. If you or someone you know set the program up, press <b>It's normal</b>.</li></ol></div>
     <div class="card help"><h2>How serious is it?</h2>
       <ul><li>${sevChip("high")} worth a look now: known malware patterns, threat-list matches, malicious domains, scans, the decoy touched, connections from the internet that got in.</li>
-      <li>${sevChip("medium")} worth a look today: new devices, unusual behaviour, IoT devices reaching into your LAN, big uploads.</li>
+      <li>${sevChip("medium")} worth a look today: new devices, unusual behaviour, IoT devices reaching into your LAN, big uploads, a first use of a remote-control program or tunnel.</li>
       <li>${sevChip("low")} and ${sevChip("info")} for the record: shown here, never sent to your phone.</li></ul>
       <p class="dim">The number on Overview in the menu, and at the start of the browser tab's title, is how many high items are still waiting (medium ones when there are no high ones).</p>
       <p class="dim">The first days bring more alerts than usual while it learns your network. Most will be normal for your home: mark them so, and the rest stand out.</p></div>
@@ -1254,6 +1262,8 @@ async function pageHelp() {
         <li><b>A known-bad domain.</b> ${testName ? `Look up a made-up name under a domain that's on the bad-domain list today. Nothing is contacted; only the question is asked:<div class="pre">nslookup ${esc(testName)}</div>
           Within a minute or two: a ${sevChip("high")} item "Lookup of a known-bad domain" in Needs attention${FEAT.notify ? ", and a phone alert" : ""}. Acknowledge it afterwards. The same name counts once an hour; reload this page for a new one.`
           : `The bad-domain list isn't loaded yet (Threat intel on <a href="#/status">Status</a>), so this test has to wait.`}</li>
+        <li><b>A place stolen data goes.</b> Telegram's bot address is used by scripts and by password-stealing malware, never by people. Ask it for nothing:<div class="pre">curl -s -o NUL https://api.telegram.org/</div>
+          (On a Mac or Linux, <code>-o /dev/null</code>.) Within about 7 minutes: a ${sevChip("medium")} item "Bot, paste or file-drop service used"${FEAT.notify ? " and a phone alert" : ""}. Acknowledge it afterwards. It counts once per device: the same computer is quiet for 30 days after, and <a href="#/insights">Insights</a> lists it under "Remote control, tunnels and drop services". In the sensor's first 3 days it is a ${sevChip("low")} note instead: it is still learning what your devices already use.</li>
       </ol>
       <p class="dim">A device that sends its lookups encrypted to an outside DNS service (private DNS, DNS-over-HTTPS) won't trigger the third test: the sensor can't see those questions.</p></div>
     <div class="card help"><h2>The pages</h2>
@@ -1262,7 +1272,7 @@ async function pageHelp() {
         <dt>Alerts</dt><dd>signature matches grouped by rule; <b>Why?</b> shows the rule and the packet</dd>
         <dt>Findings</dt><dd>what the behaviour analysis and the learning model noticed; filter by device or any word</dd>
         <dt>Devices</dt><dd>everything that talked through the link; click a heading to sort, a device for its whole story</dd>
-        <dt>Insights</dt><dd>DNS, outside DNS servers, services on your network, software versions, certificates</dd>
+        <dt>Insights</dt><dd>DNS, outside DNS servers, remote-control tools, tunnels and drop services each device has used, services on your network, software versions, certificates</dd>
         <dt>Search</dt><dd>any connection or DNS lookup in the last 14 days</dd>
         <dt>Live</dt><dd>connections as they finish</dd>
         <dt>Reports</dt><dd>the daily report at 6:30 AM</dd>

@@ -1,0 +1,8 @@
+[Unit]
+Description=First use of a remote-control tool, tunnel or drop service, checked on the hour in progress
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/ids-analyze.py --services

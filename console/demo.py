@@ -300,6 +300,20 @@ def write_files(app):
           "burst, then kept up again. The biggest transfer then: NAS (192.168.1.40) ↔ s3.amazonaws.com, 1,830 MB.",
           "sensor|drops|brief|demo", 9),
          ("info", "dns_bypass", "192.168.1.30", f"{lab(2)} uses outside DNS server 198.51.100.88", "ext_dns|192.168.1.30|198.51.100.88", 20)]
+    # watched services: what each device has used (Insights), and one first use as a finding
+    W = [(1, "relay-4c1f.net.anydesk.com", 3, 4.2e5, 2.1e6, 2.4, 2.2), (0, "remotedesktop-pa.googleapis.com", 96, 3.3e6, 2.8e7, 190, 5),
+         (0, "discord.com", 412, 9.1e6, 6.4e7, 190, 0.3), (2, "discord.com", 238, 2.2e6, 3.9e7, 190, 1.1),
+         (4, "api.telegram.org", 61, 1.1e5, 7.4e4, 120, 6)]  # device, server, conns, sent, received, first / last (hours ago)
+    for i, host, n, sent, recv, first_h, last_h in W:
+        svc = ida.watched(host)
+        c.execute("INSERT OR REPLACE INTO svcseen VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (DEVICES[i][0], svc["id"], svc["cls"], svc["name"], now - first_h * 3600, now - last_h * 3600, n, int(sent),
+                   int(recv), "", host))
+    hit = {}
+    for _ in range(W[0][2]):
+        ida.svc_note(hit, DEVICES[1][0], ida.watched(W[0][1]), W[0][1], W[0][3] / W[0][2], W[0][4] / W[0][2], now - 2.4 * 3600)
+    F.append(("medium", "remote_tool", DEVICES[1][0], ida.svc_text(lab(1), hit[(DEVICES[1][0], "anydesk.com")], "first"),
+              f"remote_tool|{DEVICES[1][0]}|anydesk.com", 2.4))
     for sev, kind, dev, detail, key, hours_ago in F:
         t = now - hours_ago * 3600
         c.execute("INSERT OR REPLACE INTO findings VALUES(?,?,?,?,?,?,?,?)", (key, t, t, 1, sev, kind, dev, detail))

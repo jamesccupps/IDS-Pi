@@ -192,7 +192,8 @@ ln -sf /usr/local/sbin/ids-pi /usr/local/bin/ids-pi  # `ids-pi status` without s
 step "7/9 services and timers"
 install -m 644 console/ids-console.service /etc/systemd/system/
 for u in pcap-ring.service pcap-prune.service pcap-prune.timer ids-intel-update.service ids-intel-update.timer \
-  ids-analyze.service ids-analyze.timer ids-report.service ids-report.timer ids-watchdog.service ids-watchdog.timer \
+  ids-analyze.service ids-analyze.timer ids-services.service ids-services.timer ids-report.service ids-report.timer \
+  ids-watchdog.service ids-watchdog.timer \
   ids-evidence.service ids-evidence.timer ids-notify.service ids-notify.timer ids-decoy.service \
   ids-unifi-sync.service ids-unifi-sync.timer ids-ha-push.service ids-ha-push.timer ids-backup.service ids-backup.timer; do
   install -m 644 "systemd/$u" /etc/systemd/system/
@@ -233,7 +234,7 @@ install -m 644 etc/50unattended-upgrades-ids /etc/apt/apt.conf.d/50unattended-up
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\nAPT::Periodic::AutocleanInterval "7";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 systemctl daemon-reload
 SERVICES="capture-nic.service suricata.service zeek.service pcap-ring.service ids-console.service"
-TIMERS="suricata-update.timer pcap-prune.timer ids-intel-update.timer ids-analyze.timer ids-report.timer ids-watchdog.timer ids-evidence.timer ids-backup.timer"
+TIMERS="suricata-update.timer pcap-prune.timer ids-intel-update.timer ids-analyze.timer ids-services.timer ids-report.timer ids-watchdog.timer ids-evidence.timer ids-backup.timer"
 OFF=""
 if on decoy; then SERVICES="$SERVICES ids-decoy.service"; else OFF="$OFF ids-decoy.service"; fi
 if on notify; then TIMERS="$TIMERS ids-notify.timer"; else OFF="$OFF ids-notify.timer"; fi
