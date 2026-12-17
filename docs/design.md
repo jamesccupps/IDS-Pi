@@ -45,7 +45,11 @@ Each completed hour of Zeek logs is checked for:
   (STUN/TURN) ports are answers to your own devices' calls. Both used to look like inbound connections;
 - **internal scanning** (failed attempts to 25+ hosts, or 60+ ports on one host). Tailscale's path probes to its
   peers' advertised LAN addresses don't count;
-- **one device uploading 500+ MB to one place in an hour**, except known uploads listed in `expected_uploads`;
+- **one device uploading 500+ MB to one place in an hour**, except known uploads listed in `expected_uploads`.
+  Bytes count in the hour they were sent: Zeek writes a connection's totals when it ends, so a connection open
+  for days (Tailscale, a VPN) would otherwise put its whole lifetime into one hour when it closes, as every open
+  connection does when Zeek restarts. Long connections are counted from their hourly running totals
+  (`conn_long.log`), and one still open counts as it goes;
 - **made-up domain names**: 5+ registered domains in an hour whose names read as random letters
   (`rlbxz0bb9g4vyxm.com`), as malware that generates its server's name looks up; high when 5+ don't exist. Only
   the label someone registered is judged (random labels under a CDN's domain are the CDN's naming), by how
@@ -57,7 +61,8 @@ Each completed hour of Zeek logs is checked for:
 - **IoT devices reaching new domains or countries** (after 72 hours);
 - **newly registered domains** (WhoisDS, last 14 days) that a device actually connected to;
 - **new TLS software** on a device (a JA4 fingerprint it never used, after 3 days of history): medium on IoT, a
-  note elsewhere;
+  note elsewhere. The same software asking for another protocol (the ALPN letters at the end of the first part)
+  or connecting without a server name isn't new: only the TLS version and the cipher and extension hashes count;
 - threat-intel hits and Zeek notices.
 
 Daily, **check-ins on a steady timer** to uncommon destinations are listed. A bare IP checked by only one device

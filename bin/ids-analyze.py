@@ -379,6 +379,7 @@ def db():
     CREATE TABLE IF NOT EXISTS svcseen(device TEXT, service TEXT, cls TEXT, name TEXT, first REAL, last REAL,
                                        n INTEGER, sent INTEGER, recv INTEGER, stacks TEXT, host TEXT,
                                        PRIMARY KEY(device, service));
+    CREATE TABLE IF NOT EXISTS longconn(uid TEXT PRIMARY KEY, t REAL, ob INTEGER, rb INTEGER, host TEXT);
     """)
     if not c.execute("SELECT v FROM meta WHERE k='first_run'").fetchone():
         c.execute("INSERT INTO meta VALUES('first_run', ?)", (str(now()),))
@@ -685,6 +686,16 @@ def tls_stack(ja4):
     session is resumed; this part stays the same for one program family (a browser, Python, Go, Windows' own)."""
     m = re.fullmatch(r"[tq]\w{9}_([0-9a-f]{12})_[0-9a-f]{12}", ja4 or "")
     return m.group(1) if m else None
+
+
+def tls_software(ja4):
+    """A JA4 without what changes with the destination rather than the program: whether a name was sent
+    (d/i), the counts that follow from it, and the protocol asked for (ALPN, the last two characters of the first
+    part). Kept: TCP or QUIC, the TLS version, and the cipher and extension hashes, which leave the name and the
+    protocol out. An air quality monitor's "new software" (t12d3907h1_... -> t12d3907xa_...) was its own TLS
+    asking Amazon's IoT service for MQTT ("x-amzn-mqtt-ca") instead of HTTP/1.1."""
+    m = re.fullmatch(r"([tq]\d\d)[di]\d{4}\w\w_([0-9a-f]{12})_([0-9a-f]{12})", ja4 or "")
+    return "_".join(m.groups()) if m else ja4
 
 
 def svc_note(hits, dev, svc, host, sent=0, recv=0, ts=None, stack=None, n=1, sig=None, dns=0, still_open=0):
@@ -1448,8 +1459,56 @@ def router_macs(conns):
     return {m for m, ips in ips_per_mac.items() if len(ips) > 4} | gw
 
 
+LONG_PRORATE_S = 4200  # first seen this long after it started: its earlier snapshots were missed (prorate)
+
+
+def byte_shares(c, conns, long_rows, hour_start, uid_host):
+    """The bytes each connection sent in this hour: {uid: (out, in)}, and the rows of connections still open.
+
+    Zeek writes a connection's totals when it ends, so a connection open for days (Tailscale, a VPN, a stream) put its
+    whole lifetime into the hour it ended. Restarting Zeek once closed nine of a PC's Tailscale
+    connections at once, up to 4.5 days old, and their 831 MB read as one hour's upload. conn_long.log has every open
+    connection's running totals (at 10 and 30 minutes, then hourly); what a connection sent since the last of those
+    from an earlier hour (table longconn) belongs to this hour, and a still-open connection's bytes count in the hour
+    they were sent, not when it ends. One first seen long after it started (right after this check was added) gets
+    the share since the hour began, at its average rate. Connections under 10 minutes have no snapshots: all theirs."""
+    obs = collections.defaultdict(list)  # uid -> [(time seen, out, in, row, ended)]
+    for r in long_rows:
+        if r.get("uid") and isinstance(r.get("ts"), (int, float)):
+            obs[r["uid"]].append((r["ts"] + (r.get("duration") or 0), r.get("orig_bytes") or 0,
+                                  r.get("resp_bytes") or 0, r, False))
+    for r in conns:
+        if r.get("uid") and isinstance(r.get("ts"), (int, float)) and (r["uid"] in obs or (r.get("duration") or 0) >= 600):
+            obs[r["uid"]].append((r["ts"] + (r.get("duration") or 0), r.get("orig_bytes") or 0,
+                                  r.get("resp_bytes") or 0, r, True))
+    shares, open_rows, hosts = {}, [], {}
+    for uid, xs in obs.items():
+        xs.sort(key=lambda x: (x[0], x[4]))
+        seen, out, inb, row, ended = xs[-1]
+        prev = c.execute("SELECT ob, rb, host FROM longconn WHERE uid=?", (uid,)).fetchone()
+        if prev:
+            base_o, base_i = prev[0], prev[1]
+            if prev[2]:
+                hosts[uid] = prev[2]
+        else:
+            t0, o0, i0, r0, _ = xs[0]
+            start = r0["ts"]
+            k = (hour_start - start) / (t0 - start) if t0 - start > LONG_PRORATE_S and t0 > hour_start > start else 0
+            base_o, base_i = o0 * k, i0 * k
+        shares[uid] = (max(0, round(out - base_o)), max(0, round(inb - base_i)))
+        if ended:
+            c.execute("DELETE FROM longconn WHERE uid=?", (uid,))
+        else:
+            c.execute("INSERT OR REPLACE INTO longconn VALUES(?,?,?,?,?)",
+                      (uid, seen, out, inb, uid_host.get(uid) or hosts.get(uid)))
+            open_rows.append(row)
+    c.execute("DELETE FROM longconn WHERE t < ?", (hour_start - 3 * 86400,))  # vanished without an end (a crash)
+    return shares, open_rows, hosts
+
+
 def analyze_hour(c, names, hour, files, geo):
     conns = list(hour_logs(files, "conn"))
+    long_rows = list(hour_logs(files, "conn_long"))
     routers = router_macs(conns)
     dhcp_names = {}
     for r in hour_logs(files, "dhcp"):
@@ -1466,6 +1525,8 @@ def analyze_hour(c, names, hour, files, geo):
                 uid_ends[r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"))
             if kind == "ssl" and r.get("ja4"):
                 uid_ja4[r["uid"]] = r["ja4"]
+    # Each connection's bytes in this hour; still-open ones count as they go (byte_shares)
+    shares, open_rows, long_hosts = byte_shares(c, conns, long_rows, (files.get("_end") or now()) - 3600, uid_host)
     ip_name = {}  # (client, answer ip) -> query name
     nx = collections.defaultdict(set)
     long_q = collections.Counter()
@@ -1529,14 +1590,15 @@ def analyze_hour(c, names, hour, files, geo):
         o_int, r_int = is_internal(o), is_internal(resp)
         if o_int and mac in routers:
             continue  # routed second copy of inter-VLAN traffic
+        ob, rb = shares.get(r.get("uid")) or (r.get("orig_bytes") or 0, r.get("resp_bytes") or 0)
         dev = mac if (o_int and mac) else o
         if o_int:
             dev_ip[dev] = o
             if mac and ":" not in o and o != "0.0.0.0" and not o.startswith("169.254."):
                 ip_macs[o].add(mac)
             b = dev_bytes[dev]
-            b[0] += r.get("orig_bytes") or 0
-            b[1] += r.get("resp_bytes") or 0
+            b[0] += ob
+            b[1] += rb
             b[2] += 1
             fv = F[dev]
             fv["conns"] += 1
@@ -1569,7 +1631,7 @@ def analyze_hour(c, names, hour, files, geo):
             continue
         if not is_public(resp):
             continue
-        host = uid_host.get(r["uid"]) or ip_name.get((o, resp))
+        host = uid_host.get(r["uid"]) or ip_name.get((o, resp)) or long_hosts.get(r["uid"])
         dest = reg_domain(host) or resp
         ie = inet[dev]  # internet tries vs answers: checks your UniFi block rules against the capture
         ie[0] += 1
@@ -1579,17 +1641,17 @@ def analyze_hour(c, names, hour, files, geo):
             ie[3] = ie[3] or f"{with_owner(dest)}:{r['id.resp_p']}"
         why = expected_upload(host)
         if why:
-            expected_up[(dev, why)] += r.get("orig_bytes") or 0
+            expected_up[(dev, why)] += ob
         else:
-            up[(dev, dest)] += r.get("orig_bytes") or 0
+            up[(dev, dest)] += ob
         if r["uid"] in uid_ja4:
             dev_ja4.setdefault((dev, uid_ja4[r["uid"]]), host or resp)
         if r["uid"] in uid_host and reg_domain(uid_host[r["uid"]]) and not common(uid_host[r["uid"]]):
             dev_hosts.add((dev, o, reg_domain(uid_host[r["uid"]])))
         fv = F[dev]
         if not why:  # a known backup isn't behaviour to learn from
-            fv["out"] += r.get("orig_bytes") or 0
-        fv["inb"] += r.get("resp_bytes") or 0
+            fv["out"] += ob
+        fv["inb"] += rb
         if resp in relays:
             continue  # a Tailscale relay: its bytes count above, but it isn't a place the device chose to go
         fv["dests"].add(dest)
@@ -1615,6 +1677,28 @@ def analyze_hour(c, names, hour, files, geo):
                 c.execute("INSERT INTO countries VALUES(?,?,?,?)", (dev, cc, r["ts"], r["ts"]))
                 if SITE.is_iot(o):
                     new_cc[dev].add(f"{cc} ({host or resp})")
+
+    # Connections still open: what they sent this hour (their snapshots in conn_long.log), where they sent it
+    for r in open_rows:
+        o, resp, mac = r.get("id.orig_h"), r.get("id.resp_h"), (r.get("orig_l2_addr") or "").lower()
+        if not o or not resp or not is_internal(o) or mac in routers:
+            continue
+        dev = mac or o
+        ob, rb = shares.get(r["uid"], (0, 0))
+        b = dev_bytes[dev]
+        b[0] += ob
+        b[1] += rb
+        if not is_public(resp):
+            continue
+        host = uid_host.get(r["uid"]) or long_hosts.get(r["uid"]) or ip_name.get((o, resp))
+        dest = reg_domain(host) or resp
+        why = expected_upload(host)
+        if why:
+            expected_up[(dev, why)] += ob
+        else:
+            up[(dev, dest)] += ob
+            F[dev]["out"] += ob
+        F[dev]["inb"] += rb
 
     # devices
     for dev, ip in dev_ip.items():
@@ -1651,14 +1735,17 @@ def analyze_hour(c, names, hour, files, geo):
 
     # New software: a TLS client fingerprint (JA4) this device never used, once it has 3 days of history.
     # IoT firmware rarely changes, so there it's medium; PCs and phones update browsers often: a note.
+    # The same software asking for another protocol or connecting without a name isn't new (tls_software).
     for (dev, ja4), host in dev_ja4.items():
         row = c.execute("SELECT 1 FROM ja4seen WHERE device=? AND ja4=?", (dev, ja4)).fetchone()
         if row:
             c.execute("UPDATE ja4seen SET last=?, n=n+1 WHERE device=? AND ja4=?", (t_hour, dev, ja4))
             continue
         hist = c.execute("SELECT MIN(first) FROM ja4seen WHERE device=?", (dev,)).fetchone()[0]
+        known = {tls_software(j) for (j,) in c.execute("SELECT ja4 FROM ja4seen WHERE device=?", (dev,))}
         c.execute("INSERT INTO ja4seen VALUES(?,?,?,?,1,?)", (dev, ja4, t_hour, t_hour, host))
-        if hist and t_hour - hist >= 72 * 3600 and dev_ip.get(dev) not in SENSOR_IPS:
+        if hist and t_hour - hist >= 72 * 3600 and dev_ip.get(dev) not in SENSOR_IPS \
+                and tls_software(ja4) not in known:
             iot = SITE.is_iot(dev_ip.get(dev, ""))
             finding(c, "medium" if iot else "info", "new_software", dev,
                     f"{label(dev)} used TLS software it never used before (JA4 {ja4}) to reach {host}"
@@ -1669,7 +1756,7 @@ def analyze_hour(c, names, hour, files, geo):
     s_hits, s_ip, s_doms = collect_services(
         conns, routers, uid_host, uid_ja4, ip_name, svc_dns,
         [a for a in remote_alerts(end - 3600) if a[0] <= end], uid_ends,
-        hour_logs(files, "conn_long"), _device_of(c))
+        long_rows, _device_of(c))
     service_findings(c, names, s_hits, dict(s_ip, **dev_ip), end, mode="note" if learning_dst else "alert",
                      apps=s_doms)
 

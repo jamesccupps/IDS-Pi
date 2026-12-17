@@ -18,6 +18,16 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   name's letter pairs are (NetSentinel's scorer), which catches random names far shorter than the old
   150-failed-lookups check (still there) needed.
 
+### Fixed
+- **A big upload that wasn't.** A connection open for days (Tailscale, a VPN) put its whole lifetime's bytes
+  into the hour it ended, and restarting Zeek ends every open connection at once: one restart turned 4.5 days of
+  Tailscale into an "831 MB in one hour" upload. Bytes now count in the hour they were sent, from Zeek's hourly
+  running totals of each long connection, so an upload over a connection that stays open is also reported in the
+  hour it happens, not when the connection ends.
+- **New software that wasn't.** A device's own TLS asking for another protocol (an air quality monitor
+  reaching its cloud over MQTT instead of HTTP) changed its JA4 fingerprint and read as new software. The check
+  now compares only the TLS version and the cipher and extension hashes.
+
 ### Updating
 `sudo ids-pi update` installs it and restarts Zeek, which then writes `lan.log`. For its first day the new
 check learns your network's DHCP servers, IPv6 routers and Wi-Fi extenders (the console lists them as notes);
