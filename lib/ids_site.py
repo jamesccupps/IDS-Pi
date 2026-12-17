@@ -55,6 +55,7 @@ DEFAULTS = {
     },
     "tailscale": {"enabled": False},        # the console behind `tailscale serve`; Tailscale-aware labels
     "unifi": {"enabled": False, "env_file": "/etc/ids/unifi.env"},
+    "respond": {"enabled": False, "protect": []},  # one-click blocking through UniFi (needs a key that can change settings)
     "home_assistant": {"enabled": False, "url": "", "webhook_file": "/etc/ids/ha-webhook"},
     "claude": {"enabled": False},           # Explain with the Claude API (the key is pasted on the Settings page)
     "ollama": {"enabled": False, "url": "", "model": "llama3.1:8b"},  # Explain with a local model instead
@@ -79,6 +80,7 @@ DEFAULTS = {
         "console_app": "/opt/ids-console",
         "intel": "/var/lib/ids-intel",
         "unifi": "/var/lib/ids-unifi",
+        "respond": "/var/lib/ids-respond",
         "decoy": "/var/lib/ids-decoy",
         "geoip": "/var/lib/GeoIP",
         "sbin": "/usr/local/sbin",
@@ -216,6 +218,14 @@ def problems(d):
             out.append(f"expected_uploads: {e!r} needs a valid 'pattern'")
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", str(d.get("sensor_name", ""))):
         out.append("sensor_name: lower-case letters, digits and dashes only")
+    if (d.get("respond") or {}).get("enabled") and not (d.get("unifi") or {}).get("enabled"):
+        out.append("UNIFI_BLOCKING needs UNIFI=yes (blocking goes through your UniFi gateway)")
+    for x in (d.get("respond") or {}).get("protect") or []:
+        if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", str(x)):
+            try:
+                ipaddress.ip_address(str(x))
+            except ValueError:
+                out.append(f"BLOCK_PROTECT: {x!r} isn't a MAC or an IP address")
     for feat, key in (("home_assistant", "url"), ("ollama", "url")):
         if (d.get(feat) or {}).get("enabled") and not (d.get(feat) or {}).get(key):
             out.append(f"{feat} is on but has no {key}")
@@ -279,6 +289,7 @@ def from_env(env):
                    "actions": _yes(g("NTFY_ACTIONS", "no"))},
         "tailscale": {"enabled": _yes(g("TAILSCALE", "no"))},
         "unifi": {"enabled": _yes(g("UNIFI", "no"))},
+        "respond": {"enabled": _yes(g("UNIFI_BLOCKING", "no")), "protect": words("BLOCK_PROTECT")},
         "home_assistant": {"enabled": bool(g("HOME_ASSISTANT_URL")), "url": g("HOME_ASSISTANT_URL").rstrip("/")},
         "claude": {"enabled": _yes(g("CLAUDE", "no"))},
         "ollama": {"enabled": bool(g("OLLAMA_URL")), "url": g("OLLAMA_URL").rstrip("/"),

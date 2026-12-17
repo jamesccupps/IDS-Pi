@@ -39,7 +39,7 @@ def configure(site):
     global SITE, ZEEK_CUR, ZEEK_LOGS, EVE, DATA, DB_PATH, CONF, NAMES, ANALYZE_DB, REPORTS, INTEL_FILE, GEO_DB
     global PCAP_RING, PCAP_ALERTS, EVIDENCE_DIR, EVIDENCE_STATE, PCAP_BUDGET, CERT, KEY, IFACE, SERVICES, TIMERS
     global NETS, SENSOR_IPS, GATEWAY_IPS, RULES_FILE, NOTIFY_STATE, UNIFI_EVENTS, UNIFI_STATE, UNIFI_BLOCKS
-    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE
+    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE, RESPOND_DIR, RESPOND_REQ, RESPOND_STATE
     SITE = site
     ZEEK_LOGS = site.path("zeek_logs")
     ZEEK_CUR = os.path.join(ZEEK_LOGS, "current")
@@ -74,9 +74,19 @@ def configure(site):
     BLOCKED_STATE = site.path("analyze", "blocked.json")  # blocks the capture confirmed (ids-analyze, hourly)
     BACKUP_STATE = site.path("analyze", "backup.json")
     LOCAL_TOKEN_FILE = site.path("etc", "local-api-token")
+    RESPOND_DIR = os.path.join(DATA, "respond")               # blocking: requests for ids-respond (root) ...
+    RESPOND_REQ = os.path.join(RESPOND_DIR, "requests")
+    RESPOND_STATE = site.path("respond", "blocks.json")      # ... and its record of every block
     investigate.configure(site)
     owners.ASN_DB = site.path("geoip", "dbip-asn-lite.mmdb")
     _cache.clear() if "_cache" in globals() else None
+
+
+BLOCK_HOURS = (1, 24, 168, 0)  # 0 = until you unblock it
+
+
+def blocking_on():
+    return SITE.on("unifi") and SITE.on("respond")
 
 
 def features():
@@ -85,6 +95,7 @@ def features():
             "claude": SITE.on("claude"), "ollama": SITE.on("ollama"),
             "explain": SITE.on("claude") or SITE.on("ollama"), "decoy": SITE.on("decoy"),
             "home_assistant": SITE.on("home_assistant"), "demo": DEMO, "sensor": SITE.name,
+            "blocking": blocking_on(),
             "home_country": (SITE.get("home_country") or "").upper(), "version": ids_site.VERSION,
             "docs": ids_site.DOCS, "homepage": ids_site.HOMEPAGE, "repo": ids_site.REPO,
             "latest": LATEST.get("tag") if LATEST.get("newer") else None, "latest_url": LATEST.get("url")}
@@ -1224,6 +1235,7 @@ KIND_TITLES = {"anomaly": "Unusual behaviour", "new_device": "New device", "into
                "ip_tunnel": "A device tunnelling through the router",
                "foreign_private": "Reached a private network that isn't yours",
                "stray_address": "A device using an address outside your networks",
+               "vuln_device": "A device runs software with a known exploited flaw",
                "dns_bypass": "DNS that goes around the router", "odd_port": "Unusual port"}
 # Zeek's own names for what it noticed, in plain words (the console and the phone alert both use these)
 NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",
@@ -1361,6 +1373,62 @@ def hidden_by_ack(acks, key, last):
     return (last or 0) <= at
 
 
+def q_blocks(c, p):
+    """Every block: in place, waiting for the sensor's helper, removed or refused (the last 30 days)."""
+    try:
+        st = json.load(open(RESPOND_STATE))
+    except (OSError, ValueError):
+        st = {}
+    pending = []
+    try:
+        for n in sorted(os.listdir(RESPOND_REQ)):
+            if n.endswith(".json"):
+                try:
+                    r = json.load(open(os.path.join(RESPOND_REQ, n)))
+                    pending.append({k: r.get(k) for k in ("id", "action", "target", "hours", "by", "ts", "reason")})
+                except (OSError, ValueError):
+                    pass
+    except OSError:
+        pass
+    blocks = [b for b in st.get("blocks") or [] if isinstance(b, dict)]
+    for b in blocks:
+        if b.get("action") == "block_device" and not b.get("label"):
+            b["label"] = NAMES_DB.name(mac=b.get("target")) or b.get("target")
+    blocks.sort(key=lambda b: -(b.get("started") or b.get("asked") or 0))
+    last = st.get("last_run")
+    return {"blocks": blocks, "pending": pending, "last_run": last, "available": blocking_on(),
+            "helper_ok": bool(last) and time.time() - last < 300}
+
+
+def file_block_request(b, user):
+    """A block or unblock for ids-respond to carry out. Shape only here: the helper checks everything again."""
+    action = b.get("action")
+    if action != "unblock" and not blocking_on():
+        raise ValueError("blocking is off: UNIFI=yes and UNIFI_BLOCKING=yes in site.env turn it on")
+    if action not in ("block_device", "block_address", "unblock"):
+        raise ValueError("unknown action")
+    target = str(b.get("target") or "").strip().lower()[:60]
+    if action == "block_device" and not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", target):
+        raise ValueError("not a device's MAC address")
+    if action == "block_address":
+        target = str(ipaddress.ip_address(target))
+    if action == "unblock" and not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", target):
+        raise ValueError("bad block id")
+    hours = b.get("hours")
+    if action != "unblock" and hours not in BLOCK_HOURS:
+        raise ValueError("pick 1 hour, 1 day, 1 week or until you unblock it")
+    rid = secrets.token_hex(8)
+    req = {"id": rid, "action": action, "target": target, "hours": hours, "by": user,
+           "reason": str(b.get("reason") or "")[:240], "ts": time.time()}
+    os.makedirs(RESPOND_REQ, exist_ok=True)
+    os.makedirs(RESPOND_DIR, exist_ok=True)
+    tmp = os.path.join(RESPOND_DIR, rid + ".tmp")  # written beside the folder, moved in whole: the helper never sees half
+    with open(tmp, "w") as f:
+        json.dump(req, f)
+    os.replace(tmp, os.path.join(RESPOND_REQ, rid + ".json"))
+    return {"ok": True, "id": rid}
+
+
 def attention(c, since, include_acked=False):
     items = []
     sensor = tuple(SENSOR_IPS)
@@ -1378,7 +1446,9 @@ def attention(c, since, include_acked=False):
         if f["kind"] == "intel" or (f["kind"] == "notice" and any(n in f["detail"] for n in REALTIME_NOTES)):
             continue  # shown below as they happen, not an hour later
         title, detail = finding_title(f["kind"], f["detail"])
+        dev = f["device"] or ""
         items.append({"type": "finding", "severity": f["severity"], "title": title,
+                      "device_mac": dev if MAC_RE.match(dev) else NAMES_DB.by_ip.get(dev),
                       "detail": detail, "n": f["n"], "ts": f["last"], "key": f["key"], "device": f["device"]})
     for r in c.execute(f"""SELECT orig_h, indicator, sources, COUNT(*) n, MAX(ts) ts FROM intel WHERE ts > ?
             AND orig_h NOT IN ({sph}) GROUP BY orig_h, indicator ORDER BY ts DESC LIMIT 10""", (since, *sensor)):
@@ -1390,6 +1460,7 @@ def attention(c, since, include_acked=False):
             AND (note LIKE 'DomainIntel::%' OR note LIKE 'Scan::%' OR note = 'SSH::Password_Guessing')
             AND COALESCE(src, '') NOT IN ({sph}) GROUP BY note, src ORDER BY ts DESC LIMIT 10""", (since, *sensor)):
         it = {"type": "notice", "severity": "high", "n": r["n"], "ts": r["ts"], "key": f'notice|{r["note"]}|{r["src"]}',
+              "device_mac": NAMES_DB.by_ip.get(r["src"] or ""),
               "title": note_title(r["note"]),
               "detail": f'{NAMES_DB.name(ip=r["src"]) or r["src"]}: {r["msg"]}'}
         if r["note"] == "Scan::Address_Scan" and r["src"] in blocked:  # retrying looks like this; a port scan doesn't
@@ -1474,7 +1545,7 @@ def q_findings(c, p):
         r["title"], r["detail"] = finding_title(r["kind"], r["detail"])
         dev = r["device"] or ""
         r["device_name"] = (NAMES_DB.name(mac=dev) if MAC_RE.match(dev) else NAMES_DB.name(ip=dev)) if dev else None
-        r["device_mac"] = dev if MAC_RE.match(dev) else None
+        r["device_mac"] = dev if MAC_RE.match(dev) else (NAMES_DB.by_ip.get(dev) if dev else None)
         r["device_ip"] = ips.get(dev) or (dev if is_ip(dev) else None)
     return {"findings": rows, "now": now}
 
@@ -2245,7 +2316,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                "/api/devices": q_devices, "/api/device": q_device, "/api/conns": q_conns, "/api/dns": q_dns,
                "/api/rates": q_rates, "/api/reports": q_reports, "/api/capture": q_capture, "/api/status": q_status,
                "/api/rule": q_rule, "/api/behaviour": q_behaviour, "/api/insights": q_insights,
-               "/api/evidence": q_evidence, "/api/help": q_help}
+               "/api/evidence": q_evidence, "/api/help": q_help, "/api/blocks": q_blocks}
         if route == "/api/me":
             return self.send(200, {"user": self.user(), "tailscale": self.via_tailscale(), "features": features()})
         if route == "/api/explanations":  # ?k=<item key>&k=... : stored explanations, running ones included
@@ -2353,6 +2424,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {"claude": investigate.save_settings(b, self.user()),
                                        "usage": investigate.month_usage(InvestigateCtx)})
             except (ValueError, TypeError) as e:
+                return self.send(400, {"error": str(e)})
+        if route == "/api/block":  # {action: block_device|block_address|unblock, target, hours, reason}
+            try:
+                return self.send(200, file_block_request(b, self.user()))
+            except (ValueError, OSError) as e:
                 return self.send(400, {"error": str(e)})
         if route == "/api/settings/test":
             return self.send(200, investigate.test_key())

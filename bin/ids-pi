@@ -283,6 +283,8 @@ def cmd_setup(a):
         unifi_url = ask("UniFi gateway address", "https://" + (nets[0]["gateway"] or ""))
         unifi_key = secret("A View Only admin's API key (UniFi Network > Settings > Control Plane > Integrations; "
                            "Enter = add it later)")
+    blocking = yes("Allow one-click blocking from the console (needs a UniFi key that can change settings)?",
+                   on("UNIFI_BLOCKING")) if unifi else False
     ha = ask("Home Assistant address for a status webhook (Enter = none)", g("HOME_ASSISTANT_URL", ""))
     ha_hook = ""
     if ha and not os.path.exists("/etc/ids/ha-webhook"):
@@ -311,7 +313,8 @@ def cmd_setup(a):
         "EVIDENCE_KEEP_DAYS": g("EVIDENCE_KEEP_DAYS", "90"),
         "EVIDENCE_MAX_GB": ev, "BACKUP_DIR": g("BACKUP_DIR", "/mnt/sdbackup"), "CONSOLE_URL": g("CONSOLE_URL", ""),
         "NOTIFY": notify, "NTFY_URL": ntfy, "QUIET_HOURS": g("QUIET_HOURS", "22 7"), "NTFY_ACTIONS": on("NTFY_ACTIONS"),
-        "TAILSCALE": tailscale, "UNIFI": unifi, "HOME_ASSISTANT_URL": ha, "CLAUDE": claude,
+        "TAILSCALE": tailscale, "UNIFI": unifi, "UNIFI_BLOCKING": blocking, "BLOCK_PROTECT": g("BLOCK_PROTECT", ""),
+        "HOME_ASSISTANT_URL": ha, "CLAUDE": claude,
         "OLLAMA_URL": g("OLLAMA_URL", ""), "OLLAMA_MODEL": g("OLLAMA_MODEL", "llama3.1:8b"), "DECOY": decoy,
         "DECOY_IGNORE": g("DECOY_IGNORE", ""), "ICS": on("ICS"), "UPDATE_CHECK": on("UPDATE_CHECK", "yes"),
     }

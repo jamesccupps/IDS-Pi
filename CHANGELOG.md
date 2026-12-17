@@ -42,6 +42,20 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   - **Devices without one of your addresses** (`stray_address`): sending from 169.254.x.x or another non-home
     address, from conn.log and ARP. Low for a known device, medium for one never seen.
 
+- **Known-vulnerable devices** (`vuln_device`): CISA's catalog of vulnerabilities attackers are known to use (KEV)
+  and NVD's affected versions for each, downloaded daily, matched against what your devices name in the clear: server
+  banners in Zeek's software.log and the software in their UPnP announcements (`lan.log` kind `ssdp`, new). Medium,
+  high when KEV notes ransomware use and the banner isn't a distribution's build. A banner can mislead, and the
+  finding says so. "This product uses the NVD API but is not endorsed or certified by the NVD."
+- **One-click blocking through UniFi** (`UNIFI_BLOCKING=yes`, with `UNIFI=yes` and a key that can change settings):
+  a **Block…** menu on Needs attention items and findings cuts a device off the internet, or blocks one internet
+  address for every device, for an hour, a day, a week or until you unblock it. A confirmation first; the Overview
+  lists blocks in place with an Unblock button. The console only files the request; `ids-respond` (root) checks it
+  again, makes the gateway's rule ("IDS block: ..."), reads it back, and removes it when its time is up. Never your
+  gateways, UniFi gear, the sensor or anything in `BLOCK_PROTECT`; never a private address as an "internet
+  address"; at most 20 at once. Monitor keys can't use it.
+- Findings and Needs attention items carry `device_mac` even when they name the device by its address.
+
 ### Fixed
 - **A big upload that wasn't.** A connection open for days (Tailscale, a VPN) put its whole lifetime's bytes
   into the hour it ended, and restarting Zeek ends every open connection at once: one restart turned 4.5 days of
@@ -61,7 +75,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 check learns your network's DHCP servers, IPv6 routers and Wi-Fi extenders (the console lists them as notes);
 after that, a new one is reported. If your internet comes through CGNAT, a gateway rule that blocks 100.64.0.0/10
 going out to the internet (any device, any port) turns the shared-range findings into low notes: see
-[design](docs/design.md#your-providers-shared-range-cgnat).
+[design](docs/design.md#your-providers-shared-range-cgnat). For one-click blocking, run `sudo ids-pi setup` again
+(or set `UNIFI_BLOCKING=yes` in site.env) with a UniFi key that can change settings, then `sudo ids-pi update`.
 
 ## [0.9.3] — 2026-12-16
 

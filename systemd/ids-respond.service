@@ -1,0 +1,8 @@
+[Unit]
+Description=Block or unblock through UniFi on the console's request; remove blocks whose time is up
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/ids-respond.py
+Nice=5

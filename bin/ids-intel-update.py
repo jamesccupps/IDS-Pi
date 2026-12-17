@@ -321,13 +321,115 @@ def main():
     except Exception as e:  # the old file stays in place
         report.append(f"hagezi=FAILED({type(e).__name__}: {str(e)[:60]})")
         print("malicious-domain list: FAILED, kept the old one:", e)
-    for step in (refresh_nrd, refresh_tailscale_relays, lambda: retro_hunt(rows)):
+    for step in (refresh_nrd, refresh_tailscale_relays, lambda: retro_hunt(rows), refresh_vulns):
         try:
             print(step())
         except Exception as e:
             print("FAILED:", type(e).__name__, e)
     print(refresh_geo())
     return 0 if all("FAILED" not in r for r in report) else 1
+
+
+# ---------------------------------------------------------------- known exploited vulnerabilities
+# CISA's Known Exploited Vulnerabilities catalog (KEV: the CVEs attackers are known to use) and, for each, NVD's affected
+# products and version ranges. Both whole, once a day; ids-analyze matches them on the sensor against the software
+# devices name (web/SSH server banners in software.log, UPnP announcements in lan.log). From NetSentinel's src/vulns.py (same
+# author, MIT). "This product uses the NVD API but is not endorsed or certified by the NVD."
+VULN_DIR = os.path.join(STATE, "vulns")
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?hasKev&resultsPerPage={per_page}&startIndex={start}"
+NVD_PAGE, NVD_MAX_RESULTS, NVD_GAP_S = 2000, 20000, 6.5  # without an NVD key: 5 requests in 30 seconds
+VULN_REFRESH_S = 23 * 3600
+MAX_KEV_BYTES, MAX_NVD_BYTES = 32 << 20, 256 << 20
+KEV_FIELDS = ("cveID", "vendorProject", "product", "vulnerabilityName", "dateAdded", "shortDescription",
+              "requiredAction", "dueDate", "knownRansomwareCampaignUse")
+
+
+def get_capped(url, limit):
+    """A download over HTTPS only, at most `limit` bytes, inflated if gzipped (capped too)."""
+    import zlib
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        if not r.geturl().lower().startswith("https://"):
+            raise ValueError("redirected off HTTPS")
+        data = r.read(limit + 1)
+        gz = r.headers.get("Content-Encoding", "") == "gzip"
+    if len(data) > limit:
+        raise ValueError("download larger than expected")
+    if gz:
+        d = zlib.decompressobj(wbits=31)
+        data = d.decompress(data, limit + 1)
+        if len(data) > limit or d.unconsumed_tail:
+            raise ValueError("download inflates past its limit")
+    return data
+
+
+def cpe_rules(nvd_items):
+    """{'vendor:product': [(cve, exact version, start incl, start excl, end incl, end excl)]}, vulnerable entries."""
+    rules = {}
+    for item in nvd_items:
+        cve = item.get("cve") or item
+        cve_id = cve.get("id")
+        if not cve_id:
+            continue
+        for config in cve.get("configurations") or ():
+            for node in config.get("nodes") or ():
+                if node.get("negate"):
+                    continue
+                for m in node.get("cpeMatch") or ():
+                    if not m.get("vulnerable"):
+                        continue
+                    parts = str(m.get("criteria", "")).split(":")
+                    if len(parts) < 6 or parts[2] not in ("a", "o", "h"):
+                        continue
+                    rules.setdefault(f"{parts[3]}:{parts[4]}", []).append((
+                        cve_id, parts[5], m.get("versionStartIncluding", ""), m.get("versionStartExcluding", ""),
+                        m.get("versionEndIncluding", ""), m.get("versionEndExcluding", "")))
+    return rules
+
+
+def write_atomic(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def refresh_vulns():
+    os.makedirs(VULN_DIR, exist_ok=True)
+    kev_p, nvd_p = os.path.join(VULN_DIR, "kev.json"), os.path.join(VULN_DIR, "nvd_kev_rules.json")
+    age = lambda p: time.time() - os.path.getmtime(p) if os.path.exists(p) else float("inf")
+    out = []
+    if age(kev_p) > VULN_REFRESH_S:
+        kev = json.loads(get_capped(KEV_URL, MAX_KEV_BYTES))
+        if not isinstance(kev.get("vulnerabilities"), list):
+            raise ValueError("KEV: no vulnerabilities list")
+        vulns = [{k: str(v.get(k, ""))[:300] for k in KEV_FIELDS} for v in kev["vulnerabilities"] if v.get("cveID")]
+        write_atomic(kev_p, {"catalogVersion": str(kev.get("catalogVersion", "")), "vulnerabilities": vulns})
+        out.append(f"KEV {len(vulns)}")
+    else:
+        out.append("KEV current")
+    if age(nvd_p) > VULN_REFRESH_S:
+        items, start, total = [], 0, None
+        while total is None or start < total:
+            if start:
+                time.sleep(NVD_GAP_S)
+            page = json.loads(get_capped(NVD_URL.format(per_page=NVD_PAGE, start=start), MAX_NVD_BYTES))
+            batch = page.get("vulnerabilities") or []
+            total = int(page.get("totalResults", len(batch)))
+            if total > NVD_MAX_RESULTS:
+                raise ValueError(f"NVD reports {total} results, more than {NVD_MAX_RESULTS}")
+            items.extend(batch)
+            if not batch:
+                break
+            start += len(batch)
+        rules = cpe_rules(items)
+        write_atomic(nvd_p, {"fetched": time.time(), "cves": len(items), "rules": rules})
+        out.append(f"NVD {len(items)} CVEs, {sum(len(r) for r in rules.values())} version rules")
+    else:
+        out.append("NVD current")
+    return "known exploited vulnerabilities: " + ", ".join(out)
 
 
 NRD_DIR = os.path.join(STATE, "nrd")

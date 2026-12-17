@@ -164,6 +164,7 @@ Every item has a stable `key`. The console uses the same key for acknowledging, 
 - Newest `last` first, at most 1,000.
 - `device` is the device's key: its MAC, or its IP when it has no MAC. The sensor's own findings (`sensor`,
   `sensor_ok`) carry the sensor's name instead, with `device_mac` and `device_ip` `null`.
+- `device_mac` is the device's MAC, also when `device` is its address and the sensor knows which device that is.
 - `device_ip` is the device's latest address. `device_name` comes from your UniFi names (`""` when it has none).
 - `first` is when it was first seen, and `last` is when it was last recorded. `n` counts sightings. A finding seen
   again soon after (within a day for most kinds) raises `n` but keeps `last`.
@@ -228,8 +229,16 @@ it every few minutes adds nothing noticeable. It holds `health` (the first part 
 - `attention` is exactly the console's **Needs a look**: high and medium items from the window (`hours`), not
   acknowledged, by severity and then newest first, at most 30.
 - `type` is `alert` (with `sig_id`), `finding` (with `device`), `intel` or `notice`. `ts` is the item's latest time.
+  Findings and notices also carry `device_mac` when the device is known (its MAC, also when the item names it by
+  address), else `null`.
 - `attention_acked` holds up to 20 items that are out of the list (acknowledged, snoozed, normal, or retries against
   your own block). Use it to clear an item that someone handled in the console.
+
+## Blocking (not for monitor keys)
+
+The console's **Block…** menu uses `POST /api/block` (`{"action": "block_device" | "block_address" | "unblock",
+"target": MAC, address or block id, "hours": 1 | 24 | 168 | 0, "reason": text}`) and `GET /api/blocks`. Both need a
+signed-in person: a monitor key gets 403, since a key that could block would be a remote switch for your network.
 
 ## Trying it without a sensor
 

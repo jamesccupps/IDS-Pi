@@ -7,8 +7,8 @@
    "rank": 1,
    "sig_sev": "Critical",
    "n": 3,
-   "first": 1797380767.2862656,
-   "last": 1797438517.6507263,
+   "first": 1797467174.874553,
+   "last": 1797524925.2390137,
    "srcs": 1,
    "dsts": 1,
    "muted": false,
@@ -24,8 +24,8 @@
    "rank": 2,
    "sig_sev": "Major",
    "n": 5,
-   "first": 1797371778.1056457,
-   "last": 1797409620.3586981,
+   "first": 1797458185.693933,
+   "last": 1797496027.9469855,
    "srcs": 1,
    "dsts": 1,
    "muted": false,
@@ -41,8 +41,8 @@
    "rank": 2,
    "sig_sev": "Major",
    "n": 2,
-   "first": 1797397061.409416,
-   "last": 1797417460.5399647,
+   "first": 1797483468.9977033,
+   "last": 1797503868.128252,
    "srcs": 1,
    "dsts": 1,
    "muted": false,
@@ -54,7 +54,7 @@
  ],
  "events": [
   {
-   "ts": 1797452459.823454,
+   "ts": 1797538867.4117413,
    "flow_id": 184866844796,
    "sig_id": 9000005,
    "signature": "ET POLICY curl User-Agent Outbound",
@@ -78,7 +78,7 @@
    "udm_blocked": false
   },
   {
-   "ts": 1797450202.2899454,
+   "ts": 1797536609.8782327,
    "flow_id": 128667261159,
    "sig_id": 9000005,
    "signature": "ET POLICY curl User-Agent Outbound",
@@ -102,7 +102,7 @@
    "udm_blocked": false
   },
   {
-   "ts": 1797450186.6172612,
+   "ts": 1797536594.2055485,
    "flow_id": 513787134499,
    "sig_id": 9000006,
    "signature": "SURICATA STREAM excessive retransmissions",
@@ -127,5 +127,5 @@
   }
  ],
  "hidden": null,
- "now": 1797454962.0182202
+ "now": 1797541370.0532353
 }

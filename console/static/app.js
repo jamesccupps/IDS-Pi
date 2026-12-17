@@ -347,7 +347,7 @@ async function pageOverview() {
         <div class="grid g4" id="stats"></div>
         <div class="card"><h2>Internet traffic by hour <span class="r legend"><span><i style="background:var(--down)"></i>Download</span><span><i style="background:var(--up)"></i>Upload</span><span><i style="background:var(--local)"></i>Between your networks</span></span></h2><div id="hourly"></div></div>
       </div>
-      <div class="card attcard"><h2>Needs attention</h2><div id="att">${loading()}</div></div>
+      <div class="card attcard"><h2>Needs attention</h2><div id="blocks"></div><div id="att">${loading()}</div></div>
     </div>
     <div class="grid g3" style="margin-top:14px">
       <div class="card"><h2>Busiest devices <span class="r"><a href="#/devices">All devices</a></span></h2><div id="topdev"></div></div>
@@ -374,6 +374,7 @@ async function pageOverview() {
   $("#firstrun").innerHTML = firstRun(o);
   $("#stats").innerHTML = statCards(o);
   $("#att").innerHTML = attentionList(o.attention, o.attention_acked);
+  paintBlocks();
   stackChart($("#hourly"), o.hourly, [["down", "var(--down)", "Download"], ["up", "var(--up)", "Upload"], ["local", "var(--local)", "Between networks"]]);
   $("#topdev").innerHTML = bars(o.top_devices, {
     total: d => d.up + d.down, label: d => devLink(d.mac, d.name || d.ip) + ` <span class="faint">${esc(d.net || "")}</span>`,
@@ -741,10 +742,80 @@ document.addEventListener("click", async ev => {
   pollX();
 });
 
+/* ---------- Blocking through UniFi (UNIFI_BLOCKING=yes). A "Block…" menu on alerts and findings: cut a device off the
+   internet, or block an internet address the item names, for an hour, a day, a week or until you unblock it. The
+   sensor's helper makes the UniFi rule and removes it when the time is up; the panel above lists what's in place. */
+const PRIVATE4 = /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|2(2[4-9]|[3-5]\d)\.)/;
+const isMacAddr = d => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(d || "");
+function publicIps(text) {
+  const out = [];
+  for (const m of String(text || "").matchAll(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/g)) {
+    const ip = m[1];
+    if (ip.split(".").every(n => +n <= 255) && !PRIVATE4.test(ip) && !out.includes(ip)) out.push(ip);
+  }
+  return out.slice(0, 2);
+}
+const HOURS_CHOICES = [[1, "1 hour"], [24, "1 day"], [168, "1 week"], [0, "until I unblock it"]];
+function blockMenu(mac, macName, text, reason) {
+  if (!FEAT.blocking) return "";
+  const ips = publicIps(text);
+  if (!isMacAddr(mac) && !ips.length) return "";
+  const row = (action, target, label) => `<div><span class="dim">${label}</span> ${HOURS_CHOICES.map(([h, l]) =>
+    `<button class="btn sm ghost" data-block="${action}" data-target="${esc(target)}" data-hours="${h}" data-label="${esc(label)}" data-reason="${esc((reason || "").slice(0, 200))}">${l}</button>`).join(" ")}</div>`;
+  return `<details class="blk"><summary class="btn sm ghost" title="Block through UniFi: the rule is made on your router and removed when the time is up">Block…</summary><div class="blkm">
+    ${isMacAddr(mac) ? row("block_device", mac, `Cut ${macName || mac} off the internet:`) : ""}
+    ${ips.map(ip => row("block_address", ip, `Block ${ip} for every device:`)).join("")}</div></details>`;
+}
+async function paintBlocks() {
+  const el = $("#blocks");
+  if (!el) return;
+  const r = await api("/api/blocks").catch(() => null);
+  if (!r || !$("#blocks")) return;
+  const active = r.blocks.filter(b => b.state === "active");
+  const failed = r.blocks.filter(b => b.state === "failed" && Date.now() / 1000 - (b.ended || 0) < 86400);
+  const until = b => b.expires ? "until " + tshort(b.expires) : "until you unblock it";
+  const what = b => b.action === "block_device" ? `${esc(b.label || b.target)} cut off the internet` : `${esc(b.target)} blocked for every device`;
+  el.innerHTML = !active.length && !r.pending.length && !failed.length ? "" : `<div class="blocks">
+    ${active.map(b => `<div class="it"><span class="chip ok">blocked</span><div><div class="tt">${what(b)}</div>
+      <div class="dd">${until(b)} · by ${esc(b.by || "you")}${b.reason ? " · " + esc(b.reason) : ""}${b.error ? ` · <span class="bad">${esc(b.error)}</span>` : ""}</div></div>
+      <div><button class="btn sm" data-unblock="${esc(b.id)}" data-label="${esc(b.label || b.target)}">Unblock</button></div></div>`).join("")}
+    ${r.pending.map(p => `<div class="it"><span class="chip">waiting</span><div><div class="tt">${esc(p.action === "unblock" ? "Unblocking…" : (p.action === "block_device" ? "Cutting off " : "Blocking ") + p.target)}</div>
+      <div class="dd">${r.helper_ok ? "the sensor makes the UniFi rule within a minute" : "the sensor's blocking helper hasn't run lately: check sudo systemctl status ids-respond.path"}</div></div><div></div></div>`).join("")}
+    ${failed.map(b => `<div class="it"><span class="chip high">not done</span><div><div class="tt">${esc(b.target || "")}</div><div class="dd">${esc(b.error || "")}</div></div><div></div></div>`).join("")}
+  </div>`;
+  if (r.pending.length) setTimeout(paintBlocks, 4000);
+}
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-block]");
+  if (!b) return;
+  ev.stopPropagation();
+  const h = +b.dataset.hours, howLong = h ? HOURS_CHOICES.find(c => c[0] === h)[1] : "until you unblock it";
+  const sure = b.dataset.block === "block_device"
+    ? `${b.dataset.label.replace(/:$/, "")} for ${howLong}?\n\nYour router will drop everything it sends to the internet. It can still reach your own devices. Undo it any time with Unblock.`
+    : `${b.dataset.label.replace(/:$/, "")} ${h ? "for " + howLong : howLong}?\n\nYour router will drop every connection from home to that address. If it belongs to a big cloud or CDN (Cloudflare, Amazon, Google, Microsoft), other sites on the same address are blocked too. Undo it any time with Unblock.`;
+  if (!confirm(sure)) return;
+  b.disabled = true;
+  await post("/api/block", { action: b.dataset.block, target: b.dataset.target, hours: h, reason: b.dataset.reason || "" })
+    .then(() => { toast("Asked the sensor to make the UniFi rule: it shows above when it's in place."); b.closest("details").open = false; },
+          failed("Couldn't ask for the block"));
+  b.disabled = false;
+  paintBlocks();
+});
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-unblock]");
+  if (!b) return;
+  ev.stopPropagation();
+  if (!confirm(`Unblock ${b.dataset.label}? The UniFi rule is removed.`)) return;
+  b.disabled = true;
+  await post("/api/block", { action: "unblock", target: b.dataset.unblock }).then(() => toast("Asked the sensor to remove the rule."),
+    failed("Couldn't ask for the unblock"));
+  paintBlocks();
+});
+
 function attentionList(items, acked) {
   const one = it => `<div class="it ${it.severity}">${sevChip(it.severity)}
     <div><div class="tt">${it.type === "alert" ? `<a href="#/alerts?sig=${it.sig_id}&sev=0">${esc(it.title)}</a>` : it.type === "finding" ? `<a href="#/findings">${esc(it.title)}</a>` : esc(it.title)}</div><div class="dd">${esc(it.detail)}</div>
-    <div style="margin-top:6px">${it.blocked ? `<span class="acts"><span class="chip ok" title="Your UniFi rule &quot;${esc(it.blocked)}&quot; blocks this device and the capture shows nothing got through">blocked by your UniFi rule</span></span>` : ackButtons(it.key, it.acked, it.snoozed_until, it.normal, it.any_device, `${it.title}: ${it.detail}`)} ${explainButton({ what: it.type === "alert" ? "Suricata alert (needs attention)" : it.type, title: it.title, detail: it.detail, severity: it.severity, times: it.n, when: tstr(it.ts), sid: it.sig_id || "" }, it.key)}</div></div>
+    <div style="margin-top:6px">${it.blocked ? `<span class="acts"><span class="chip ok" title="Your UniFi rule &quot;${esc(it.blocked)}&quot; blocks this device and the capture shows nothing got through">blocked by your UniFi rule</span></span>` : ackButtons(it.key, it.acked, it.snoozed_until, it.normal, it.any_device, `${it.title}: ${it.detail}`)} ${it.blocked ? "" : blockMenu(it.device_mac || it.device, "", it.detail, it.title)} ${explainButton({ what: it.type === "alert" ? "Suricata alert (needs attention)" : it.type, title: it.title, detail: it.detail, severity: it.severity, times: it.n, when: tstr(it.ts), sid: it.sig_id || "" }, it.key)}</div></div>
     <div class="dim nowrap" title="${tstr(it.ts)}">${it.n > 1 ? it.n + "× · " : ""}${ago(it.ts)}</div></div>`;
   const head = items.length ? `<div class="att">${items.map(one).join("")}</div>`
     : `<div class="allgood"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg> Nothing needs attention</div>`;
@@ -849,6 +920,7 @@ async function pageFindings() {
   const one = f => `<div class="it ${esc(f.severity)}">${sevChip(f.severity)}
     <div><div class="tt">${esc(f.title || f.kind.replace(/_/g, " "))}</div><div class="dd">${esc(f.detail)}</div>
       <div class="row">${ackButtons(f.key, f.acked, f.snoozed_until, f.normal, f.any_device, `${f.title || f.kind}: ${f.detail}`)}
+        ${blockMenu(f.device_mac || (isMac(f.device) ? f.device : ""), f.device_name, f.detail, f.title || f.kind)}
         ${isMac(f.device) ? `<a class="btn sm ghost" href="#/device/${encodeURIComponent(f.device)}${f.kind === "anomaly" ? "?tab=Behaviour" : ""}">Open ${esc(f.device_name || "the device")}</a>` : ""}
         ${explainButton({ what: "finding from the behaviour analysis", title: f.title || f.kind, detail: f.detail, severity: f.severity, times: f.n, first: tstr(f.first), last: tstr(f.last), device: f.device || "" }, f.key)}</div></div>
     <div class="dim nowrap">${f.n > 1 ? f.n + "× · " : ""}${ago(f.last)}<div class="faint">first ${tstr(f.first)}</div></div></div>`;
@@ -1350,7 +1422,7 @@ function attSig(o) {
   };
 }
 const curPage = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/")[0] || "overview";
-const midChoice = el => !!(el && el.querySelector("[data-normal-scope], button:disabled"));
+const midChoice = el => !!(el && el.querySelector("[data-normal-scope], button:disabled, details.blk[open]"));
 function busy() {
   const a = document.activeElement;
   return !!(a && a.matches("input:not([type=checkbox]):not([type=radio]), textarea, select"))
@@ -1369,6 +1441,7 @@ async function keepCurrent(o24, s, tok) {
       const open = $("#att details")?.open;
       $("#att").innerHTML = attentionList(o.attention, o.attention_acked);
       if (open && $("#att details")) $("#att details").open = true;
+      paintBlocks();
       attSeen = s;
     }
     return;

@@ -165,7 +165,7 @@ echo '*/5 * * * * root /opt/zeek/bin/zeekctl cron >/dev/null 2>&1' > /etc/cron.d
 
 step "5/9 programs"
 install -m 755 bin/ids-analyze.py bin/ids-notify.py bin/ids-evidence.py bin/ids-decoy.py bin/ids-watchdog.py \
-  bin/ids-unifi-sync.py bin/ids-intel-update.py bin/ids-ha-push.py bin/ids-backup.sh bin/pcap-prune.sh \
+  bin/ids-unifi-sync.py bin/ids-respond.py bin/ids-intel-update.py bin/ids-ha-push.py bin/ids-backup.sh bin/pcap-prune.sh \
   bin/ids-notify-setup bin/ids-pi /usr/local/sbin/
 # The console's loopback port lets the sensor's own tools in with this token (root and the console can read it).
 groupadd -f ids
@@ -176,6 +176,9 @@ step "6/9 users, folders, console"
 id idsweb >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /var/lib/ids-console -G ids idsweb
 id idsdecoy >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /var/lib/ids-decoy idsdecoy
 install -d -o idsweb -g idsweb -m 750 /var/lib/ids-console
+# blocking through UniFi: the console files requests here; ids-respond (root) carries them out
+install -d -o idsweb -g idsweb -m 750 /var/lib/ids-console/respond /var/lib/ids-console/respond/requests
+install -d -m 755 "$(S paths.respond)"
 install -d -o idsdecoy -g idsdecoy -m 750 /var/lib/ids-decoy
 install -d -m 755 /var/lib/ids-analyze /var/lib/ids-intel /var/lib/ids-unifi /var/lib/ids-evidence /var/lib/GeoIP /srv/pcap
 install -d -g ids -m 2750 /srv/evidence
@@ -199,7 +202,8 @@ for u in pcap-ring.service pcap-prune.service pcap-prune.timer ids-intel-update.
   ids-analyze.service ids-analyze.timer ids-services.service ids-services.timer ids-report.service ids-report.timer \
   ids-watchdog.service ids-watchdog.timer \
   ids-evidence.service ids-evidence.timer ids-notify.service ids-notify.timer ids-decoy.service \
-  ids-unifi-sync.service ids-unifi-sync.timer ids-ha-push.service ids-ha-push.timer ids-backup.service ids-backup.timer; do
+  ids-unifi-sync.service ids-unifi-sync.timer ids-ha-push.service ids-ha-push.timer ids-backup.service ids-backup.timer \
+  ids-respond.path ids-respond.service ids-respond.timer; do
   install -m 644 "systemd/$u" /etc/systemd/system/
 done
 sed -i -e "s/eth0/$CAPTURE_IFACE/g" -e "s|/srv/pcap|$(S paths.pcap_ring)|g" /etc/systemd/system/pcap-ring.service
@@ -244,6 +248,8 @@ if on decoy; then SERVICES="$SERVICES ids-decoy.service"; else OFF="$OFF ids-dec
 if on notify; then TIMERS="$TIMERS ids-notify.timer"; else OFF="$OFF ids-notify.timer"; fi
 if on unifi; then TIMERS="$TIMERS ids-unifi-sync.timer"; else OFF="$OFF ids-unifi-sync.timer"; fi
 if on home_assistant; then TIMERS="$TIMERS ids-ha-push.timer"; else OFF="$OFF ids-ha-push.timer"; fi
+# blocking: the path unit starts ids-respond when the console files a request; the timer ends blocks on time
+if on unifi && on respond; then TIMERS="$TIMERS ids-respond.path ids-respond.timer"; else OFF="$OFF ids-respond.path"; fi
 # shellcheck disable=SC2086
 systemctl enable $SERVICES $TIMERS
 # shellcheck disable=SC2086

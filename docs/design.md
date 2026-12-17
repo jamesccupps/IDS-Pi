@@ -197,6 +197,37 @@ Zeek's protocol detection labels QUIC on UDP 443 as "ayiya" (a tunnel protocol) 
 tunnel.log counts as a tunnel. Python's `is_global` calls unassigned IPv6 space public, so a device's IPv6 address
 must be in 2000::/3 or fc00::/7.
 
+## Known-vulnerable devices
+
+`ids-intel-update` downloads CISA's Known Exploited Vulnerabilities catalog and, for each of its CVEs, NVD's affected
+products and version ranges, once a day (`<intel>/vulns/`, about 3 MB). `ids-analyze` matches them each hour
+against what your devices name in the clear: server banners in Zeek's `software.log` (HTTP `Server` and
+`X-Powered-By`, SSH, FTP, mail) and the `SERVER` line of UPnP announcements, which `lan-watch.zeek` logs once an hour
+per device and banner. The patterns and version order come from
+[NetSentinel](https://jamesccupps.github.io/NetSentinel/)'s matcher. Most traffic is encrypted, so this sees what
+devices announce, which is what the old web servers and UPnP stacks inside cameras and routers do. A match is a
+reason to check, not proof: a banner can hide its version, and distributions patch old version numbers in place
+(the finding says which).
+
+## Blocking through UniFi
+
+Optional (`UNIFI_BLOCKING=yes`). The console runs as its own unprivileged user and never holds the UniFi key, so it
+can only file a request: a small JSON file in `<console>/respond/requests/`. `ids-respond` runs as root when one
+arrives (a systemd path unit) and every minute (a timer, for blocks whose time is up). It checks each request
+again on its own terms, then:
+
+| Request | Gateway rule |
+|---|---|
+| A device | its network's zone to External, matched on its MAC (every home zone when its network isn't known) |
+| An address | one rule per home zone to External, that address |
+| Unblock | the block's rules deleted |
+
+Rules are named `IDS block: ...`, read back from the gateway to confirm they took (a refusal halfway removes what
+was made), and recorded in `<respond>/blocks.json` with who asked, why and when they end. It never blocks your
+gateways, UniFi gear, the sensor or `BLOCK_PROTECT`, never a private, CGNAT or documentation address as an
+"internet address", and keeps at most 20 blocks. Nothing blocks by itself. Blocking one address of a big cloud or CDN
+blocks the other sites on it too; the confirmation says so.
+
 ## The learning model
 
 Each device gets an hourly profile of 11 numbers: upload, download, connections, internet destinations,

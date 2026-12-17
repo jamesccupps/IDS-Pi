@@ -228,3 +228,11 @@ a.tile:hover { text-decoration: none; border-color: #3a475b; background: #18202b
   .health:not(.open) .tile:not(.prob), .health:not(.open) .tiles.allok { display: none; }
   .toast { bottom: 84px; }
 }
+/* Block menu and the blocks panel */
+details.blk { display: inline-block; vertical-align: top; }
+details.blk > summary { list-style: none; display: inline-block; }
+details.blk > summary::-webkit-details-marker { display: none; }
+.blkm { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); display: grid; gap: 6px; }
+.blocks { display: grid; gap: 6px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.blocks .it { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; }
+.blocks .bad { color: #ff8a82; }

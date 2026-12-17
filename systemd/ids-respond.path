@@ -1,0 +1,9 @@
+[Unit]
+Description=Carry out the console's block requests through UniFi (ids-respond)
+
+[Path]
+DirectoryNotEmpty=/var/lib/ids-console/respond/requests
+Unit=ids-respond.service
+
+[Install]
+WantedBy=multi-user.target

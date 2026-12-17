@@ -485,6 +485,143 @@ def stray_devices(c, conns, lan_recs, routers, names, skip=()):
                     f"list on purpose", key=f"stray_address|{m}|{'169.254' if self_assigned else ip}", dedupe_h=24 * 7)
 
 
+# ---------------------------------------------------------------- known exploited vulnerabilities
+# CISA's KEV + NVD's version ranges (downloaded daily by ids-intel-update into VULN_DIR) against what your devices name: server banners in Zeek's software.log, and the SERVER line of their UPnP
+# announcements (lan.log "ssdp"). Matching from NetSentinel's src/vulns.py (same author, MIT). Most traffic here is
+# encrypted, so this sees what devices announce in the clear: web servers, SSH, UPnP stacks. A match is a reason to
+# check, not proof: a banner can hide or misstate its version, and distributions patch in place.
+VULN_DIR = SITE.path("intel", "vulns")
+VULN_MAX_AGE_S = 14 * 86400
+VULN_SOFTWARE = (
+    (r"Apache/(\d+\.\d+\.\d+)", "Apache HTTP Server", (("apache", "http_server"),)),
+    (r"Apache[ -]Tomcat/(\d+\.\d+\.\d+)", "Apache Tomcat", (("apache", "tomcat"),)),
+    (r"nginx/(\d+\.\d+\.\d+)", "nginx", (("f5", "nginx"), ("nginx", "nginx"))),
+    (r"Microsoft-IIS/(\d+\.\d+)", "Microsoft IIS", (("microsoft", "internet_information_services"),)),
+    (r"OpenSSH_(\d+\.\d+)", "OpenSSH", (("openbsd", "openssh"),)),
+    (r"dropbear_(\d{4}\.\d+)", "Dropbear SSH", (("dropbear_ssh_project", "dropbear_ssh"),)),
+    (r"lighttpd/(\d+\.\d+\.\d+)", "lighttpd", (("lighttpd", "lighttpd"),)),
+    (r"PHP/(\d+\.\d+\.\d+)", "PHP", (("php", "php"),)),
+    (r"OpenSSL/(\d+\.\d+\.\d+[a-z]?)", "OpenSSL", (("openssl", "openssl"),)),
+    (r"MiniUPnPd/(\d+\.\d+(?:\.\d+)?)", "MiniUPnPd", (("miniupnp_project", "miniupnpd"),)),
+    (r"GoAhead-(?:Webs|http)/(\d+\.\d+\.\d+)", "GoAhead", (("embedthis", "goahead"),)),
+    (r"RomPager/(\d+\.\d+)", "Allegro RomPager", (("allegrosoft", "rompager"),)),
+    (r"Exim (\d+\.\d+(?:\.\d+)?)", "Exim", (("exim", "exim"),)),
+    (r"ProFTPD (\d+\.\d+\.\d+[a-z]?)", "ProFTPD", (("proftpd", "proftpd"),)),
+    (r"vsFTPd (\d+\.\d+\.\d+)", "vsftpd", (("beasts", "vsftpd"),)),
+    (r"Jetty\((\d+\.\d+\.\d+)", "Eclipse Jetty", (("eclipse", "jetty"),)),
+    (r"Werkzeug/(\d+\.\d+\.\d+)", "Werkzeug", (("palletsprojects", "werkzeug"),)),
+    (r"aiohttp/(\d+\.\d+\.\d+)", "aiohttp", (("aiohttp", "aiohttp"),)),
+    (r"Boa/(\d+\.\d+\.\d+)", "Boa web server", (("boa", "boa"),)),
+)
+_VULN_SW = tuple((re.compile(p), name, pairs) for p, name, pairs in VULN_SOFTWARE)
+_DISTRO = re.compile(r"(?i)ubuntu|debian|deb\d|el\d|\.el\d|centos|red ?hat|fedora|raspbian|\bfreebsd\b|suse")
+_VULN = None
+
+
+def version_key(version):
+    """Numbers numerically, letters after them: 1.0.2 < 1.0.2k < 1.0.10, and 2.4.9 < 2.4.49."""
+    return tuple((1, int(p)) if p.isdigit() else (0, p) for p in re.findall(r"\d+|[a-z]+", (version or "").lower()))
+
+
+def affects(rule, version):
+    """Whether one NVD rule (cve, exact, start incl, start excl, end incl, end excl) takes in this version."""
+    _, exact, si, se, ei, ee = rule
+    v = version_key(version)
+    if exact not in ("*", ""):
+        return exact != "-" and version_key(exact) == v
+    if si and v < version_key(si):
+        return False
+    if se and v <= version_key(se):
+        return False
+    if ei and v > version_key(ei):
+        return False
+    if ee and v >= version_key(ee):
+        return False
+    return True
+
+
+def vuln_catalog():
+    """(KEV records by CVE, {'vendor:product': [rule]}), from VULN_DIR; empty when missing or over 14 days old."""
+    global _VULN
+    if _VULN is None:
+        _VULN = ({}, {})
+        try:
+            paths = [os.path.join(VULN_DIR, n) for n in ("kev.json", "nvd_kev_rules.json")]
+            if all(now() - os.path.getmtime(p) < VULN_MAX_AGE_S for p in paths):
+                kev, nvd = (json.load(open(p)) for p in paths)
+                records = {v["cveID"]: v for v in kev.get("vulnerabilities") or () if v.get("cveID")}
+                table = {}
+                for key, rows in (nvd.get("rules") or {}).items():
+                    kept = [tuple(r) for r in rows if len(r) == 6 and r[0] in records]
+                    if kept:
+                        table[key] = kept
+                _VULN = (records, table)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return _VULN
+
+
+def vuln_matches(text):
+    """The exploited CVEs a banner's software and version fall in, newest first."""
+    records, table = vuln_catalog()
+    out, seen = [], set()
+    distro = bool(_DISTRO.search(text or ""))
+    for pattern, name, pairs in _VULN_SW:
+        m = pattern.search(text or "")
+        if not (m and m.group(1)):
+            continue
+        for vendor, product in pairs:
+            for rule in table.get(f"{vendor}:{product}", ()):
+                if rule[0] in seen or not affects(rule, m.group(1)):
+                    continue
+                seen.add(rule[0])
+                k = records.get(rule[0], {})
+                out.append({"product": name, "version": m.group(1), "cve": rule[0],
+                            "name": k.get("vulnerabilityName", ""), "added": k.get("dateAdded", ""),
+                            "ransomware": k.get("knownRansomwareCampaignUse", "") == "Known",
+                            "action": k.get("requiredAction", ""), "distro": distro})
+    out.sort(key=lambda x: x["added"], reverse=True)
+    return out
+
+
+def vuln_devices(c, names, software_rows, lan_recs):
+    """A home device naming software in a version CISA lists as attacked in the wild: vuln_device, medium (high when
+    KEV says ransomware gangs use one and the banner isn't a distribution build). Once a month per device, product
+    and version."""
+    if not vuln_catalog()[1]:
+        return
+    banners = {}  # (ip, banner) -> (MAC or None, where it was seen)
+    for r in software_rows:
+        host, typ = r.get("host") or "", str(r.get("software_type") or "")
+        text = r.get("unparsed_version") or ""
+        if text and typ.endswith("SERVER") and is_internal(host) and host not in SENSOR_IPS:
+            banners.setdefault((host, text), (None, f"{typ.replace('::', ' ').lower()} on port {r.get('host_p') or '?'}"))
+    for r in lan_recs:
+        ip = r.get("ip") or ""
+        if r.get("kind") == "ssdp" and r.get("detail") and is_internal(ip) and ip not in SENSOR_IPS:
+            banners.setdefault((ip, r["detail"]), ((r.get("mac") or "").lower() or None, "UPnP announcement"))
+    for (ip, text), (mac, where) in banners.items():
+        ms = vuln_matches(text)
+        if not ms:
+            continue
+        if not mac:
+            row = c.execute("SELECT key FROM devices WHERE ip=? ORDER BY last DESC LIMIT 1", (ip,)).fetchone()
+            mac = row[0] if row and MAC_RE.fullmatch(row[0] or "") else None
+        dev = mac or ip
+        first = ms[0]
+        shown = "; ".join(f"{m['cve']} ({m['name'] or 'exploited'})" for m in ms[:4])
+        more = f"; and {len(ms) - 4} more" if len(ms) > 4 else ""
+        caveat = ("The banner shows a distribution's build, which may carry the fix without a new version number: "
+                  "check the distribution's notice before treating it as unpatched" if first["distro"] else
+                  "A banner can hide or misstate its version, so confirm the version on the device first")
+        sev = "high" if any(m["ransomware"] for m in ms) and not first["distro"] else "medium"
+        finding(c, sev, "vuln_device", dev,
+                f"{names.label(dev, ip)} runs {first['product']} {first['version']} (its {where}: \"{text[:90]}\"), "
+                f"a version in the affected range of {len(ms)} vulnerabilit{'y' if len(ms) == 1 else 'ies'} attackers "
+                f"are known to use (CISA KEV): {shown}{more}. Update the device's firmware or software. {caveat}",
+                key=f"vuln|{dev}|{first['product']}|{first['version']}", dedupe_h=24 * 30)
+
+
 TWO_PART = {"co", "com", "net", "org", "gov", "ac", "edu", "ne", "or"}
 
 
@@ -2296,6 +2433,7 @@ def analyze_hour(c, names, hour, files, geo):
     lan_recs = list(hour_logs(files, "lan"))
     lan_safely(c, names, lan_recs, conns, end)
     stray_devices(c, conns, lan_recs, routers, names, wan["addresses"])  # the router's own address: looped back
+    vuln_devices(c, names, list(hour_logs(files, "software")), lan_recs)
     c.execute("INSERT OR REPLACE INTO processed VALUES(?, ?)", (hour, now()))
     c.commit()
     return len(conns)

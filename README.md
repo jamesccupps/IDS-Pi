@@ -59,9 +59,12 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 - **A console for people, not analysts**: what needs attention first, every device's story, and Acknowledge,
   Snooze or "It's normal" on every item, so the same harmless thing never bothers you twice.
 - **Phone alerts through ntfy**, quiet at night for anything but the serious ones.
+- **Devices with known exploited flaws**: what they announce in the clear (web and SSH servers, UPnP) against CISA's
+  list of vulnerabilities attackers use, daily.
 - **Optional extras**: Explain (Claude or a local model looks up the addresses and gives a verdict), UniFi (device
-  names, and your block rules checked against the capture), Home Assistant, Tailscale, and read-only keys for
-  another program such as a monitoring hub.
+  names, and your block rules checked against the capture), one-click blocking through UniFi (cut a device off the
+  internet or block an address from any alert, removed when its time is up), Home Assistant, Tailscale, and
+  read-only keys for another program such as a monitoring hub.
 - **It looks after itself**: a watchdog for the capture, the engines, disk, SSD wear, heat and power; automatic
   security updates; nightly rule and threat-list updates; a nightly settings backup.
 

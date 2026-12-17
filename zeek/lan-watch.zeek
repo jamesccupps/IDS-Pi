@@ -4,7 +4,10 @@
 ##!            spoofing tools send);
 ##!   dhcp: DHCP server messages (OFFER, ACK, NAK): which server answered, from which MAC;
 ##!   ra: IPv6 router advertisements;
-##!   na: IPv6 neighbor advertisements that override (a claim to an address).
+##!   na: IPv6 neighbor advertisements that override (a claim to an address);
+##!   ssdp: the software a device names in its UPnP discovery messages (the SERVER line of an SSDP NOTIFY or search
+##!         reply), at most once an hour per device and banner: ids-analyze matches it against the vulnerabilities
+##!         attackers are known to use. Multicast, so the mirror carries it from every VLAN.
 ##! At most per_minute records a minute per sender MAC on each worker, so a flood can't fill the disk; that is still
 ##! far more than any check needs. Nothing is decided here: ids-analyze learns this network's gateway, DHCP servers
 ##! and routers and reports what doesn't fit. The checks follow NetSentinel 1.20's lan_threats.py (same author, MIT).
@@ -28,7 +31,7 @@ export {
 		## ARP: the address asked about or answered for. NA: the address claimed. DHCP: the server identifier.
 		target: addr &log &optional;
 		vlan: count &log &optional;
-		## DHCP: the message type. RA: router lifetime and flags. arp_bad: Zeek's reason.
+		## DHCP: the message type. RA: router lifetime and flags. arp_bad: Zeek's reason. ssdp: the SERVER line.
 		detail: string &log &optional;
 	};
 
@@ -36,6 +39,9 @@ export {
 }
 
 global sent: table[string] of count &create_expire=1min &default=0;
+global ssdp_seen: set[string] &create_expire=1hr;
+
+redef udp_content_ports += { 1900/udp };
 
 event zeek_init() &priority=5
 	{
@@ -133,4 +139,34 @@ event icmp_neighbor_advertisement(c: connection, info: icmp_info, router: bool, 
 	i$target = tgt;
 	i$detail = router ? "router" : "";
 	Log::write(LanWatch::LOG, i);
+	}
+
+event udp_contents(u: connection, is_orig: bool, contents: string)
+	{
+	if ( u$id$resp_p != 1900/udp && u$id$orig_p != 1900/udp )
+		return;
+	local lines = split_string(sub_bytes(contents, 1, 2048), /\r?\n/);
+	for ( n in lines )
+		{
+		if ( /^[sS][eE][rR][vV][eE][rR][ \t]*:/ !in lines[n] )
+			next;
+		local banner = strip(sub(lines[n], /^[^:]*:/, ""));
+		if ( |banner| == 0 )
+			return;
+		banner = sub_bytes(banner, 1, 160);
+		local i = record_for("ssdp");
+		if ( ! i?$eth )
+			return;
+		local key = cat(i$eth, "|", banner);
+		if ( key in ssdp_seen || ! allowed(i$eth) )
+			return;
+		add ssdp_seen[key];
+		i$mac = i$eth;
+		local h = get_current_packet_header();
+		if ( h?$ip )
+			i$ip = h$ip$src;
+		i$detail = banner;
+		Log::write(LanWatch::LOG, i);
+		return;
+		}
 	}

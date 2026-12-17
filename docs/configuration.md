@@ -65,6 +65,8 @@ The ports (8443 for the console, 8099 on loopback for the sensor's own tools and
 | `NOTIFY`, `NTFY_URL`, `QUIET_HOURS`, `NTFY_ACTIONS` | off | [Phone alerts](alerts.md) |
 | `TAILSCALE` | off | The console through `tailscale serve`, with no password (Tailscale identifies you), and labels for your Tailscale devices' traffic |
 | `UNIFI` | off | Device names, the gateway's own blocks and your device block rules, from a View Only API key in `/etc/ids/unifi.env` |
+| `UNIFI_BLOCKING` | off | One-click blocking from the console (a device's internet, or one internet address). Needs `UNIFI=yes` and a key that can change settings |
+| `BLOCK_PROTECT` | empty | MACs or IPs never to block, besides your gateways, UniFi gear and the sensor |
 | `HOME_ASSISTANT_URL` | empty | The sensor's status on a webhook every 5 minutes ([Home Assistant](home-assistant.md)) |
 | `CLAUDE` | off | Explain with Claude: paste an API key on the console's Settings page |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | empty | Explain with a local model through Ollama instead |

@@ -14,7 +14,7 @@
   },
   "tx_packets": 0,
   "suricata": {
-   "ts": 1797454932.0295227,
+   "ts": 1797541340.065025,
    "uptime": 518400,
    "kernel_packets": 81400000,
    "kernel_drops": 1210,
@@ -29,10 +29,10 @@
   "pcap": {
    "files": 330,
    "bytes": 118000000000.0,
-   "oldest": 1797247602.0295227,
-   "newest": 1797454902.0295227,
+   "oldest": 1797334010.065025,
+   "newest": 1797541310.065025,
    "starts_bytes": 31000000000.0,
-   "starts_oldest": 1796850162.0295227,
+   "starts_oldest": 1796936570.065025,
    "budget": 120000000000.0,
    "starts_budget": 80000000000.0,
    "evidence": 2,
@@ -40,11 +40,11 @@
   },
   "intel": {
    "indicators": 141066,
-   "updated": 1797444162.0295227
+   "updated": 1797530570.065025
   },
   "analyzer": {
-   "last": 1797453462.0295227,
-   "since": 1796677362.0295227
+   "last": 1797539870.065025,
+   "since": 1796763770.065025
   },
   "load": [
    0.8,
@@ -56,14 +56,14 @@
    "avail": 3900000000.0
   },
   "temp": 54.0,
-  "db_oldest": 1797282162.0295227,
+  "db_oldest": 1797368570.065025,
   "unifi": {
    "configured": true,
-   "last_run": 1797454562.0295227,
+   "last_run": 1797540970.065025,
    "error": null
   },
   "backup": {
-   "last": 1797436962.0295227,
+   "last": 1797523370.065025,
    "size": "412K"
   },
   "ssd": {
@@ -75,7 +75,7 @@
    "written_gb": 4120,
    "media_errors": 0,
    "model": "Example NVMe 256GB",
-   "ts": 1797454842.0295227
+   "ts": 1797541250.065025
   }
  },
  "hours": 24.0,
@@ -94,8 +94,8 @@
    "ip": "192.168.1.21",
    "name": "Laptop",
    "net": "LAN",
-   "up": 382805100,
-   "down": 6866048447,
+   "up": 382793674,
+   "down": 6865191535,
    "n": 2293
   },
   {
@@ -138,9 +138,9 @@
   {
    "app": "YouTube",
    "kind": "video",
-   "b": 15838839686,
-   "up": 128332706,
-   "down": 15710506980,
+   "b": 15837971348,
+   "up": 128321280,
+   "down": 15709650068,
    "n": 2716,
    "devs": 6
   },
@@ -164,8 +164,8 @@
   }
  ],
  "internet": {
-  "up": 3628153887,
-  "down": 34000389474,
+  "up": 3628152463,
+  "down": 34000132672,
   "n": 13411
  },
  "dns_count": 4518,
@@ -177,45 +177,45 @@
  },
  "hourly": [
   {
-   "hour": 1797368400,
-   "up": 57569349,
-   "down": 1117941652,
+   "hour": 1797454800,
+   "up": 56960321,
+   "down": 1117911201,
    "local": 58654990
   },
   {
-   "hour": 1797372000,
-   "up": 75079063,
-   "down": 1280316360,
+   "hour": 1797458400,
+   "up": 75675589,
+   "down": 1279596674,
    "local": 47835044
   },
   {
-   "hour": 1797375600,
-   "up": 120667091,
-   "down": 2266825090,
+   "hour": 1797462000,
+   "up": 120689595,
+   "down": 2268175337,
    "local": 44576398
   }
  ],
  "countries": [
   {
    "cc": "US",
-   "b": 36091327989,
-   "n": 7908
+   "b": 36090968923,
+   "n": 7909
   },
   {
    "cc": "GB",
-   "b": 1147714108,
+   "b": 1148324220,
    "n": 1861
   },
   {
    "cc": "NL",
-   "b": 251289721,
-   "n": 592
+   "b": 250780449,
+   "n": 591
   }
  ],
  "long_running": [
   {
    "uid": "CjTsQ4xDSpJtoas4yW",
-   "ts": 1797449555.593885,
+   "ts": 1797535963.1821723,
    "orig_h": "192.168.60.10",
    "orig_p": 51000,
    "resp_h": "203.0.113.20",
@@ -230,14 +230,14 @@
    "local_resp": 0,
    "host": "api.netflix.com",
    "cc": "US",
-   "seen": 1797454655.593885,
+   "seen": 1797541063.1821723,
    "orig_name": "Living room TV",
    "resp_name": "",
    "app": "Netflix"
   },
   {
    "uid": "C3b2UtXpsQrwb3n2oj",
-   "ts": 1797449555.593885,
+   "ts": 1797535963.1821723,
    "orig_h": "192.168.60.12",
    "orig_p": 51000,
    "resp_h": "192.0.2.50",
@@ -252,14 +252,14 @@
    "local_resp": 0,
    "host": "events.example-cameras.com",
    "cc": "US",
-   "seen": 1797454655.593885,
+   "seen": 1797541063.1821723,
    "orig_name": "Porch camera",
    "resp_name": "",
    "app": "Other"
   },
   {
    "uid": "CVDV9FXJavrfhZCvJH",
-   "ts": 1797449555.593885,
+   "ts": 1797535963.1821723,
    "orig_h": "192.168.1.20",
    "orig_p": 51000,
    "resp_h": "198.51.100.30",
@@ -274,7 +274,7 @@
    "local_resp": 0,
    "host": "outlook.office.com",
    "cc": "US",
-   "seen": 1797454655.593885,
+   "seen": 1797541063.1821723,
    "orig_name": "Office PC",
    "resp_name": "",
    "app": "Microsoft 365"
@@ -286,7 +286,7 @@
   "latest": [
    {
     "id": "demo2",
-    "ts": 1797444156.3395705,
+    "ts": 1797530564.0917745,
     "event": "BLOCKED_BY_FIREWALL",
     "severity": "LOW",
     "title": "Blocked by firewall",
@@ -309,11 +309,11 @@
      "bytes_in": 0,
      "bytes_out": 0,
      "alerts": [],
-     "first": 1797443555.593885,
-     "last": 1797443555.593885,
+     "first": 1797529963.1821723,
+     "last": 1797529963.1821723,
      "pcap": {
-      "ts": 1797443256.3395705,
-      "end": 1797444276.3395705,
+      "ts": 1797529664.0917745,
+      "end": 1797530684.0917745,
       "a": "192.168.60.10",
       "b": "203.0.113.120"
      }
@@ -321,7 +321,7 @@
    },
    {
     "id": "demo1",
-    "ts": 1797436956.3395705,
+    "ts": 1797523364.0917745,
     "event": "THREAT_BLOCKED",
     "severity": "HIGH",
     "title": "Threat blocked",
@@ -344,11 +344,11 @@
      "bytes_in": 2700,
      "bytes_out": 1800,
      "alerts": [],
-     "first": 1797436324.6806889,
-     "last": 1797436865.6761577,
+     "first": 1797522732.2689762,
+     "last": 1797523273.264445,
      "pcap": {
-      "ts": 1797436056.3395705,
-      "end": 1797437076.3395705,
+      "ts": 1797522464.0917745,
+      "end": 1797523484.0917745,
       "a": "192.168.60.13",
       "b": "192.0.2.66"
      }
@@ -370,12 +370,12 @@
   "configured": true,
   "sent_24h": 3,
   "sent": [
-   1797451356.3395705,
-   1797447756.3395705,
-   1797434956.3395705
+   1797537764.0917745,
+   1797534164.0917745,
+   1797521364.0917745
   ],
-  "last_sent": 1797451356.3395705,
-  "last_run": 1797454896.3395705,
+  "last_sent": 1797537764.0917745,
+  "last_run": 1797541304.0917745,
   "error": null
  },
  "attention": [
@@ -383,9 +383,10 @@
    "type": "finding",
    "severity": "high",
    "title": "Something touched the decoy",
+   "device_mac": "02:00:00:00:01:21",
    "detail": "Laptop (192.168.1.21) connected to the decoy on port 445 (file sharing (SMB)), 139 (NetBIOS). Nothing legitimate uses it: a scan or something probing your network",
    "n": 1,
-   "ts": 1797450636.3395705,
+   "ts": 1797537044.0917745,
    "key": "decoy|192.168.1.21",
    "device": "192.168.1.21",
    "acked": false,
@@ -397,8 +398,9 @@
    "type": "notice",
    "severity": "high",
    "n": 1,
-   "ts": 1797447755.593885,
+   "ts": 1797534163.1821723,
    "key": "notice|DomainIntel::Malicious_Domain|192.168.60.13",
+   "device_mac": "02:00:00:00:28:13",
    "title": "Lookup of a known-bad domain",
    "detail": "Smart plug: DNS lookup of cdn.bad-example.test, on the malicious-domain list (as bad-example.test)",
    "acked": false,
@@ -412,7 +414,7 @@
    "title": "ET MALWARE Possible Botnet Check-in to Example C2 (demo)",
    "detail": "Smart plug → 192.0.2.66",
    "n": 3,
-   "ts": 1797438517.6507263,
+   "ts": 1797524925.2390137,
    "sig_id": 9000001,
    "key": "alert|9000001",
    "acked": false,
@@ -426,9 +428,10 @@
    "type": "finding",
    "severity": "medium",
    "title": "New device",
+   "device_mac": "02:00:00:00:32:20",
    "detail": "New device on Guest: Guest phone (192.168.50.20)",
    "n": 1,
-   "ts": 1797437676.3395705,
+   "ts": 1797524084.0917745,
    "key": "new_device|02:00:00:00:32:20",
    "device": "02:00:00:00:32:20",
    "acked": true,
@@ -440,13 +443,14 @@
    "type": "finding",
    "severity": "medium",
    "title": "Regular check-ins to a bare IP",
+   "device_mac": "02:00:00:00:28:13",
    "detail": "Smart plug (192.168.60.13) checks in with bare IP 192.0.2.66 (Example Hosting) every 270 s (400x in 24 h), no other device does",
    "n": 1,
-   "ts": 1797433356.3395705,
+   "ts": 1797519764.0917745,
    "key": "beacon|02:00:00:00:28:13|192.0.2.66",
    "device": "02:00:00:00:28:13",
    "acked": true,
-   "snoozed_until": 1797483761.9333324,
+   "snoozed_until": 1797570169.9755588,
    "normal": null,
    "any_device": true
   },
@@ -454,8 +458,9 @@
    "type": "notice",
    "severity": "low",
    "n": 1,
-   "ts": 1797444155.593885,
+   "ts": 1797530563.1821723,
    "key": "notice|Scan::Address_Scan|192.168.60.10",
+   "device_mac": "02:00:00:00:28:10",
    "title": "Possible scan: one port on many addresses",
    "detail": "Living room TV: 192.168.60.10 scanned at least 25 unique hosts on port 443/tcp in 0m5s — retrying against your UniFi rule \"TV: no internet\" (nothing answered, checked in the capture), not a scan",
    "blocked": "TV: no internet",

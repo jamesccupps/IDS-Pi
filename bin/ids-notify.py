@@ -292,7 +292,8 @@ def collect(cursor, now, names, hits=None):
                      "unifi_wan": "Your router's internet address changed",
                      "ip_tunnel": "A device tunnelling through the router",
                      "foreign_private": "Reached a private network that isn't yours",
-                     "stray_address": "A device using an address outside your networks"
+                     "stray_address": "A device using an address outside your networks",
+                     "vuln_device": "A device runs software with a known exploited flaw"
                      }.get(kind, kind.replace("_", " ").capitalize())
             m = NOTICE_RE.match(detail) if kind == "notice" else None
             if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest

@@ -2,8 +2,8 @@
  "findings": [
   {
    "key": "remote_tool|02:00:00:00:01:21|anydesk.com",
-   "first": 1797446316.3395705,
-   "last": 1797446316.3395705,
+   "first": 1797532724.0917745,
+   "last": 1797532724.0917745,
    "n": 1,
    "severity": "medium",
    "kind": "remote_tool",
@@ -20,8 +20,8 @@
   },
   {
    "key": "new_device|02:00:00:00:32:20",
-   "first": 1797437676.3395705,
-   "last": 1797437676.3395705,
+   "first": 1797524084.0917745,
+   "last": 1797524084.0917745,
    "n": 1,
    "severity": "medium",
    "kind": "new_device",
@@ -38,15 +38,15 @@
   },
   {
    "key": "beacon|02:00:00:00:28:13|192.0.2.66",
-   "first": 1797433356.3395705,
-   "last": 1797433356.3395705,
+   "first": 1797519764.0917745,
+   "last": 1797519764.0917745,
    "n": 1,
    "severity": "medium",
    "kind": "beacon_ip",
    "device": "02:00:00:00:28:13",
    "detail": "Smart plug (192.168.60.13) checks in with bare IP 192.0.2.66 (Example Hosting) every 270 s (400x in 24 h), no other device does",
    "acked": true,
-   "snoozed_until": 1797483761.9333324,
+   "snoozed_until": 1797570169.9755588,
    "normal": null,
    "any_device": true,
    "title": "Regular check-ins to a bare IP",
@@ -56,8 +56,8 @@
   },
   {
    "key": "decoy|192.168.1.21",
-   "first": 1797450636.3395705,
-   "last": 1797450636.3395705,
+   "first": 1797537044.0917745,
+   "last": 1797537044.0917745,
    "n": 1,
    "severity": "high",
    "kind": "decoy",
@@ -69,9 +69,9 @@
    "any_device": false,
    "title": "Something touched the decoy",
    "device_name": "Laptop",
-   "device_mac": null,
+   "device_mac": "02:00:00:00:01:21",
    "device_ip": "192.168.1.21"
   }
  ],
- "now": 1797454962.009671
+ "now": 1797541370.044454
 }
