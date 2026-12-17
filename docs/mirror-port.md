@@ -71,4 +71,5 @@ internet straight away.
   keeps the copies apart and counts them once.
 - **What it can't see:** two devices on the same network and the same switch talking to each other never reach
   the uplink. For a device that matters, you could mirror that device's own port to a second (USB) network
-  adapter; that isn't set up automatically.
+  adapter; that isn't set up automatically. Broadcasts still reach the uplink, so a device mapping the network
+  or spoofing addresses shows even there (the local-network checks).

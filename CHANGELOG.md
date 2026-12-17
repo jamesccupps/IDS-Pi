@@ -4,6 +4,25 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+- **The local network itself.** A new Zeek script (`zeek/lan-watch.zeek`, `lan.log`) records ARP, DHCP server
+  answers and IPv6 router adverts from the broadcasts the mirror carries, and `ids-analyze` checks them every 5
+  minutes: a device mapping the network (`arp_sweep`), a device claiming to be your router (`gateway_claim`) or
+  taking over another's address (`arp_spoof`), one device answering for many (`arp_many_ips`), and a DHCP
+  server, IPv6 router or DHCPv6 server that isn't your router (`rogue_dhcp`, `rogue_ra`, `rogue_dhcp6`: how
+  mitm6 works). The router is pinned from its own traffic; what the first day shows is learned. These see some
+  of what happens inside one switch, which the other checks can't. Rules and numbers from
+  [NetSentinel](https://jamesccupps.github.io/NetSentinel/). See [design](docs/design.md).
+- **Made-up domain names** (`dns_dga`): 5+ domains in an hour whose registered names read as random letters, as
+  malware that generates its server's name looks up. High when 5+ of them don't exist. Scored by how English a
+  name's letter pairs are (NetSentinel's scorer), which catches random names far shorter than the old
+  150-failed-lookups check (still there) needed.
+
+### Updating
+`sudo ids-pi update` installs it and restarts Zeek, which then writes `lan.log`. For its first day the new
+check learns your network's DHCP servers, IPv6 routers and Wi-Fi extenders (the console lists them as notes);
+after that, a new one is reported.
+
 ## [0.9.3] — 2026-12-16
 
 ### Added

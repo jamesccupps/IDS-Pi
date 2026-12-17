@@ -35,13 +35,18 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 - **Every connection logged**: Zeek records every connection, DNS lookup, TLS handshake (with JA4 fingerprints)
   and HTTP request, checked against threat lists and a malicious-domain list as they happen.
 - **Behaviour checks** that signatures miss: new devices, IoT gadgets reaching into your LAN, scans, big
-  uploads, check-ins on a steady timer, DNS tunnelling, newly registered domains, new software on a device,
+  uploads, check-ins on a steady timer, DNS tunnelling, made-up domain names, newly registered domains, new
+  software on a device,
   connections from the internet that got in, and a decoy that catches anything probing your network.
 - **Remote control, tunnels and drop services**: a device's first use of AnyDesk, TeamViewer, ScreenConnect or
   45 other remote-control tools, of a tunnel (ngrok, Cloudflare Tunnel and the like), or of the places stolen data
   leaves through (Telegram's bot address, paste and file-drop sites, Discord from a program that isn't Discord).
   None of it is malware, so no threat list flags it. Checked every 5 minutes, so the alert reaches your phone
   while the scam call is still going.
+- **The local network itself**: a device mapping your network (asking who has address after address), a device
+  claiming to be your router or taking over another device's address (ARP spoofing), and a DHCP server, IPv6
+  router or DHCPv6 server that isn't your router (mitm6). Read from broadcasts the mirror carries from every
+  network, so it sees some of what happens inside one switch, too. Every 5 minutes.
 - **A learning model per device**: each device's hourly behaviour against its own normal for that time of day.
   It flags "uploaded 1.8 GB (usually ~20 MB around this time)".
 - **The packets, kept**: every packet for a few days, the start of every connection for a few weeks, and each
@@ -144,7 +149,8 @@ Any computer with Python 3.11 or newer runs it, with nothing to install. The pic
 ## Limits
 
 - It **detects and tells you**; blocking stays with your router.
-- The **blind spot**: same-network, same-switch traffic.
+- The **blind spot**: same-network, same-switch traffic. The local-network checks see a device mapping the
+  network or spoofing addresses there (from broadcasts), not the connections that follow.
 - The learning model **learns whatever is normal at first**: a device already misbehaving in its first day or two
   looks normal to it. Signatures and threat lists still apply.
 - **False alarms happen**, mostly in the first days; "It's normal" and muting take care of them.

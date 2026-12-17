@@ -1213,6 +1213,11 @@ KIND_TITLES = {"anomaly": "Unusual behaviour", "new_device": "New device", "into
                "tunnel_site": "Connected to a tunnel address",
                "drop_site": "Bot, paste or file-drop service used",
                "callback": "Callback to an attack-testing service",
+               "dns_dga": "Made-up domain names looked up", "arp_sweep": "Something mapping the network",
+               "gateway_claim": "A device claiming to be your router", "gateway_changed": "Your router's MAC changed",
+               "arp_spoof": "One device took over another's address", "arp_many_ips": "One device answering for many",
+               "rogue_dhcp": "Unknown DHCP server", "rogue_ra": "Unknown IPv6 router", "rogue_dhcp6": "Unknown DHCPv6 server",
+               "lan_learned": "Learned part of your network",
                "dns_bypass": "DNS that goes around the router", "odd_port": "Unusual port"}
 # Zeek's own names for what it noticed, in plain words (the console and the phone alert both use these)
 NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",

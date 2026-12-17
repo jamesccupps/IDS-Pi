@@ -137,6 +137,7 @@ zkg autoconfig --force >/dev/null; zkg refresh >/dev/null
 zkg install --force --skiptests foxio/ja4-zeek-scripts ncsa/bro-simple-scan corelight/zeek-long-connections >/dev/null
 [ "$(S ics)" = true ] && zkg install --force --skiptests cisagov/icsnpp-bacnet || true
 install -m 644 zeek/domain-intel.zeek $Z/share/zeek/site/domain-intel.zeek
+install -m 644 zeek/lan-watch.zeek $Z/share/zeek/site/lan-watch.zeek
 mkdir -p $Z/share/zeek/site/intel
 L=$Z/share/zeek/site/local.zeek
 grep -q 'ids-pi additions' $L || cat >> $L <<'EOF'
@@ -156,6 +157,9 @@ redef LongConnection::default_durations = LongConnection::Durations(10min, 30min
 redef LongConnection::repeat_last_duration = T;
 redef LongConnection::do_notice = F;
 EOF
+# The local network's ARP, DHCP and IPv6 router traffic (lan.log) for the LAN checks. Its own line, so an
+# update adds it to a local.zeek written before it existed.
+grep -q 'lan-watch' $L || printf '@load ./lan-watch\n' >> $L
 install -m 644 systemd/zeek.service /etc/systemd/system/zeek.service
 echo '*/5 * * * * root /opt/zeek/bin/zeekctl cron >/dev/null 2>&1' > /etc/cron.d/zeek
 

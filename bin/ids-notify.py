@@ -281,7 +281,12 @@ def collect(cursor, now, names, hits=None):
                      "remote_tool": "Remote-control program in use", "tunnel": "Tunnel opened from inside",
                      "tunnel_site": "Connected to a tunnel address",
                      "drop_site": "Bot, paste or file-drop service used",
-                     "callback": "Callback to an attack-testing service"
+                     "callback": "Callback to an attack-testing service",
+                     "dns_dga": "Made-up domain names looked up", "arp_sweep": "Something mapping the network",
+                     "gateway_claim": "A device claiming to be your router", "gateway_changed": "Your router's MAC changed",
+                     "arp_spoof": "One device took over another's address", "arp_many_ips": "One device answering for many",
+                     "rogue_dhcp": "Unknown DHCP server", "rogue_ra": "Unknown IPv6 router", "rogue_dhcp6": "Unknown DHCPv6 server",
+                     "lan_learned": "Learned part of your network"
                      }.get(kind, kind.replace("_", " ").capitalize())
             m = NOTICE_RE.match(detail) if kind == "notice" else None
             if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest

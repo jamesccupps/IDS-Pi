@@ -110,7 +110,7 @@ footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: c
     <div class="grid">
       <div class="card"><h3>Known threats</h3><p>Suricata checks every packet against about 65,000 signatures from Emerging Threats, abuse.ch and Stamus, and shows the rule and the packet behind every alert.</p></div>
       <div class="card"><h3>Every connection, logged</h3><p>Zeek records every connection, DNS lookup and TLS handshake, checked against threat lists and a malicious-domain list as it happens. Search 14 days of it in seconds.</p></div>
-      <div class="card"><h3>What signatures miss</h3><p>New devices, scans, big uploads, check-ins on a timer, smart-home gadgets reaching into your LAN, newly registered domains, and a decoy that catches anything probing your network.</p></div>
+      <div class="card"><h3>What signatures miss</h3><p>New devices, scans, big uploads, check-ins on a timer, smart-home gadgets reaching into your LAN, newly registered domains, remote-control tools and tunnels, a device mapping your network or posing as your router, and a decoy that catches anything probing your network.</p></div>
       <div class="card"><h3>It learns each device</h3><p>Every device is compared with its own normal for that time of day: "uploaded 1.8 GB (usually ~20 MB around this time)".</p></div>
       <div class="card"><h3>The packets, kept</h3><p>Every packet for a few days, the start of every connection for weeks, and each detection's own packets for 90 days, ready for Wireshark.</p></div>
       <div class="card"><h3>Made for people, not analysts</h3><p>What needs attention comes first, in plain words. Acknowledge, snooze or mark anything as normal, and it won't bother you again. Phone alerts through ntfy, quiet at night.</p></div>
@@ -156,7 +156,7 @@ footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: c
   <section>
     <h2>What it sees, and what it can't</h2>
     <div class="two">
-      <div class="card"><h3>It sees</h3><p>Every device's internet traffic, with each device's own address (before your router's NAT), and traffic between your networks and VLANs. Server names in DNS and TLS, software versions, how much went where and when.</p></div>
+      <div class="card"><h3>It sees</h3><p>Every device's internet traffic, with each device's own address (before your router's NAT), and traffic between your networks and VLANs. Every network's broadcasts: ARP, DHCP, router adverts. Server names in DNS and TLS, software versions, how much went where and when.</p></div>
       <div class="card"><h3>It can't see</h3><p>Two devices on the same network and the same switch talking to each other (that never reaches the uplink), or inside encrypted connections. It detects and tells you; blocking stays with your router.</p></div>
     </div>
   </section>

@@ -423,15 +423,15 @@ class Wiring(unittest.TestCase):
         c = self.db()
         c.execute("INSERT INTO devices VALUES(?,?,?,?,?,?)", (PC_MAC, PC, "LAN", "", NOW - 86400, NOW))
         c.commit()
-        self.assertEqual(ida.services_now(c, ida.Names()), (1, 1))
+        self.assertEqual(ida.services_now(c, ida.Names()), (1, 1, 0))  # (in use, new, local network)
         f = findings(c, "remote_tool")
         self.assertEqual(f[0]["key"], f"remote_tool|{PC_MAC}|anydesk.com")  # the device the address belongs to
         self.assertIn("still open", f[0]["detail"])
-        self.assertEqual(ida.services_now(c, ida.Names()), (1, 0))  # 5 minutes later: the same session, nothing new
+        self.assertEqual(ida.services_now(c, ida.Names()), (1, 0, 0))  # 5 minutes later: the same session, nothing new
         self.assertEqual(c.execute("SELECT n FROM svcseen").fetchone(), (0,))  # counting is the hourly run's
 
     def test_the_five_minute_check_with_no_logs_yet(self):
-        self.assertEqual(ida.services_now(self.db(), ida.Names()), (0, 0))
+        self.assertEqual(ida.services_now(self.db(), ida.Names()), (0, 0, 0))
 
     def test_old_logs_are_learned_once_without_alerting(self):
         old = self.anydesk_hour(end=NOW - 5 * 86400)
@@ -480,7 +480,8 @@ class Wiring(unittest.TestCase):
         write_log(os.path.join(self.cur, "conn.log"), [conn("u1", "198.51.100.1", ts=NOW - 120)])
         write_log(os.path.join(self.cur, "ssl.log"), [tls("u1", ANYDESK, "198.51.100.1", ts=NOW - 120)])
         out = self.run_main("--services")
-        self.assertEqual(out.strip(), "watched services, hour in progress: 1 in use, 1 new finding(s)")
+        self.assertEqual(out.strip(), "watched services, hour in progress: 1 in use, 1 new finding(s); "
+                         "local network: 0 new finding(s)")
         c = self.db()
         self.assertEqual(c.execute("SELECT COUNT(*) FROM processed").fetchone(), (0,))
         self.assertEqual(len(findings(c, "remote_tool")), 1)

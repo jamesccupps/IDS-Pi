@@ -46,6 +46,11 @@ Each completed hour of Zeek logs is checked for:
 - **internal scanning** (failed attempts to 25+ hosts, or 60+ ports on one host). Tailscale's path probes to its
   peers' advertised LAN addresses don't count;
 - **one device uploading 500+ MB to one place in an hour**, except known uploads listed in `expected_uploads`;
+- **made-up domain names**: 5+ registered domains in an hour whose names read as random letters
+  (`rlbxz0bb9g4vyxm.com`), as malware that generates its server's name looks up; high when 5+ don't exist. Only
+  the label someone registered is judged (random labels under a CDN's domain are the CDN's naming), by how
+  English its letter pairs are, with the scorer from [NetSentinel](https://jamesccupps.github.io/NetSentinel/).
+  A week of one home's 1.27 million lookups had at most 2 in any device-hour (ad servers, now left out);
 - **NXDOMAIN storms** (malware generating domain names) and **long encoded DNS names** (tunnelling). Zones
   where "no such name" is the normal answer, such as Team Cymru's malware-hash lookups, which Zeek itself makes,
   are left out;
@@ -110,6 +115,40 @@ what is already in use, nothing on the phone.
 
 It goes by names and known protocols. A tool on a private server with no name in the table and no Suricata rule
 gets past it, and so does a stealer that posts to Discord with the same TLS software as the Discord app on that PC.
+
+## The local network itself (every 5 minutes)
+
+The mirror carries every broadcast and multicast on the link from all your networks (ARP requests, gratuitous
+ARP, DHCP, IPv6 router adverts) and unicast to and from the router. `zeek/lan-watch.zeek` writes those to
+`lan.log` (at most 120 records a minute per sender MAC on each worker, so a flood can't fill the disk), and
+`ids-analyze` checks them with the services every 5 minutes and again hourly. The rules and numbers come from
+[NetSentinel](https://jamesccupps.github.io/NetSentinel/)'s LAN checks, where each was tuned against real false
+alarms:
+
+| Finding | When | Rated |
+|---|---|---|
+| `arp_sweep` | one device asks who has 24+ addresses in a minute, 12+ of them unused (nothing heard from them in 7 days: no ARP, no connection), as `nmap -sn` and arp-scan do | medium; high from an IoT or guest network |
+| `gateway_claim` | another MAC claims your router's address (from `GATEWAYS`, or the IPv6 router's from its adverts), twice within 2 minutes | high |
+| `gateway_changed` | the router's MAC unheard for a day while another answers: a replaced router | medium |
+| `arp_spoof` | a device takes another's address, twice within 2 minutes, while the owner was heard in the last 10 | high; medium when both MACs are private ones phones pick |
+| `arp_many_ips` | one MAC (not the router) claims more than 5 addresses in 10 minutes | high |
+| `rogue_dhcp`, `rogue_ra`, `rogue_dhcp6` | a DHCP server, IPv6 router or DHCPv6 server (an answer from port 547 to 546) that isn't the router and wasn't seen in the first day | high |
+
+What keeps it quiet:
+
+- **The router's MAC is pinned from its own traffic** from its addresses, so a spoofer can't take the pin by
+  answering first. VRRP, HSRP and GLBP MACs move between routers by design.
+- **A claim counts when made twice within 2 minutes.** A spoofer repeats itself every few seconds to keep caches
+  poisoned; a device rejoining Wi-Fi announces an address it once had, once.
+- **The first day is learned.** DHCP servers, IPv6 routers and DHCPv6 servers seen then, and a device answering
+  for many addresses (a Wi-Fi extender in MAC-translation mode), are this network's own: listed as
+  `lan_learned` notes, never reported. No sweep is judged in the first hour, while every device is still
+  unheard; the device list's addresses count as heard from the start.
+- **The sensor's own address and the router are left out.**
+
+It sees a device mapping the network or spoofing an address even inside one switch, because those are
+broadcasts or go to the router; the connections that follow inside the switch stay out of sight. A spoofer that
+poisons only one other device, with unicast that never reaches the router, gets past it.
 
 ## The learning model
 

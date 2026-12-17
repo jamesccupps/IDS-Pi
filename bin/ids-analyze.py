@@ -4,7 +4,9 @@
 Hourly (default): every completed hour of Zeek logs not yet processed is checked for
   new devices, IoT/guest devices reaching into the LAN, inbound connections from the internet,
   internal scanning, big uploads, DNS tunnelling / DGA patterns, threat-intel hits and notices,
-  and IoT devices reaching new domains or countries (after a learning period).
+  IoT devices reaching new domains or countries (after a learning period), made-up-looking domain names (DGA),
+  and the local network itself from lan.log (ARP sweeps, a device claiming the router's or another device's
+  address, unknown DHCP servers, IPv6 routers and DHCPv6 servers; also every 5 minutes with --services).
 Daily (--daily): beacon detection over the last 24 h, a traffic + Suricata summary, and a
   report in /var/lib/ids-analyze/reports/YYYY-MM-DD.md.
 
@@ -51,6 +53,8 @@ def expected_upload(host):
 SCAN_HOSTS = 25          # failed connection attempts to this many internal hosts in an hour
 SCAN_PORTS = 60          # ... or to this many ports on one host
 NX_NAMES = 150           # distinct NXDOMAIN names from one device in an hour
+DGA_NAMES = 5            # distinct registered domains whose names look made up, from one device in an hour (a week
+                         # of one home's lookups, 1.27 million, had at most 2 in any device-hour: ad servers)
 LONG_LABEL = 45          # a DNS label this long looks like encoded data
 LONG_LABEL_COUNT = 40    # ... this many such queries to one domain in an hour
 SENSOR_IPS = SITE.sensor_ips  # the sensor itself: its feed downloads and tests aren't threats
@@ -178,6 +182,96 @@ def lookup_zone(q):
 
 def tailscale_udp(r):
     return r.get("proto") == "udp" and TAILSCALE_PORT in (r.get("id.orig_p"), r.get("id.resp_p"))
+
+
+# ---------------------------------------------------------------- made-up-looking domain names
+# Malware that finds its server by trying names a formula makes up (a DGA) looks up many names nobody would type:
+# "xkqzvbnmqt.com". Judged by the label someone registered ("xkqzvbnmqt" in a.b.xkqzvbnmqt.com): a DGA's names have to
+# be registered to be of use, so the randomness is there, while random labels under a domain someone else owns are
+# that owner's naming (CDNs, cloud storage). The score: how much likelier each letter pair is in English than among
+# random letters (log2 of that ratio, in bits), summed over the label. Words and names made of words score above zero,
+# random letters about 2.3 bits a pair below it. From NetSentinel 1.20 (src/ioc_scanner.py, same author, MIT), where
+# it replaced an entropy test that could not flag a random name under 14 letters. Its notes: the table was counted
+# from 4.6 million letters of English prose; 72, 82, 90, 96 and 99% of random labels 8, 10, 12, 16 and 20 letters
+# long score as generated; none of the registered names it knew of did.
+_PAIR_ROWS = (
+    'dlnmbhkamaiqmqclapoqkkegla', 'odhgreaaolaqgeofamlhqcaapa',
+    'qcjgqeapmaondcrgalipldcaha', 'omkmrlghqddkijojaknonilaha',
+    'nioplmjgmbdmlpkliqqohkjkga', 'ogkhnnddraclhiriaolpnehaja',
+    'njkjrkipoacmjnnjaonongkafc', 'qfggtfbdpaafhgpfajinhcfafa',
+    'llollmlabafnmrojakqpakaiai', 'oaehtgbclbdebfpiackdsaeaea',
+    'oijislgfpaelimliaippifmaia', 'pijnrifeqabpgfokaimmnihana',
+    'rlggsgccoabhlipqafmkmdfaea', 'ninpokpfmbhkhjojahpqljiaja',
+    'kklmjoidjbhmnrkmcrlonkmdab', 'qehiqfbjmabpkdpnapjnobeaoa',
+    'ndeddecfgaahiebhdkgnvacaad', 'phklrjjfpajjmlpjamnokijala',
+    'nimjqlfmpaijjkomdiormfkaha', 'nijhqidspabjhhpianmmkfkala',
+    'lmlkoilalaaqnpfnapqqaaafaa', 'raeeubaapaadealcabhbbabaaa',
+    'qegfqfaqsaagflofalljddgaaa', 'ohpjpjeiqccgkhjqahjrggjmha',
+    'nlmlllhiodgklloqcopqihmadf', 'qabfueafnaaghdkgadifeddakg',
+)  # one row per first letter, one letter per second: 'a' = -6 bits (the floor) up to 'u' = +4, in half bits
+_PAIR_BITS = {chr(97 + i) + chr(97 + j): (ord(code) - 97) / 2 - 6
+              for i, row in enumerate(_PAIR_ROWS) for j, code in enumerate(row)}
+_DIGIT_EDGE_BITS = -3.0   # a letter next to a digit: real names have a number or two, random strings switch often
+DGA_SCORE = -10.0         # below this a label is taken for made up (the worst real names: "crazyegg" -10, "buzzfeed" -9.5)
+DGA_MIN_LEN = 8           # shorter labels say too little
+_VOWELLESS_BITS = 1.2     # "crwdcntrl" (crowd control): words with the vowels left out read as random letters
+_RUNS = re.compile(r"[a-z]+|[0-9]+")
+# Registered domains whose names mean nothing on purpose: affiliate-link, tracker and ad-server domains (a page of
+# links looks up several at once). A DGA can't register a name that's taken, so the registered domain alone is enough.
+# The last two turned up in a home network's own lookups.
+DGA_MEANINGLESS = {"anrdoezrs.net", "awltovhc.com", "dpbolvw.net", "jdoqocy.com", "kqzyfj.com", "tkqlhce.com",
+                   "ftjcfx.com", "lduhtrp.net", "tqlkg.com", "yceml.net", "apmebf.com", "emjcd.com", "crwdcntrl.net",
+                   "ezvizlife.com", "mfadsrvr.com", "kueezrtb.com"}
+LOCAL_SUFFIXES = (".home.arpa", ".localdomain", ".home", ".corp", ".test", ".invalid", ".example", ".localhost",
+                  ".private")
+
+
+def dga_score(label):
+    """How English-like a label's letter pairs are, in bits (below zero: less than random letters); None when there
+    is nothing to judge. Hyphens separate words, so no pair is taken across one."""
+    label = (label or "").lower()
+    if label.startswith("xn--"):
+        return None  # an internationalized name, in punycode
+    bits, judged = 0.0, 0
+    for part in label.split("-"):
+        runs = _RUNS.findall(part)
+        for i, run in enumerate(runs):
+            if run[0].isdigit():
+                continue
+            for a, b in zip(run, run[1:]):
+                bits += _PAIR_BITS[a + b]
+                judged += 1
+            edges = (i > 0) + (i < len(runs) - 1)
+            bits += edges * _DIGIT_EDGE_BITS
+            judged += edges
+    return bits if judged else None
+
+
+def _words_without_vowels(label):
+    if len(label) < 2 or not (label.isascii() and label.isalpha()) or any(ch in "aeiou" for ch in label):
+        return False
+    bits = sum(max(_PAIR_BITS[a + b], max(min(_PAIR_BITS[a + v], _PAIR_BITS[v + b]) for v in "aeiou"))
+               for a, b in zip(label, label[1:]))
+    return bits / (len(label) - 1) >= _VOWELLESS_BITS
+
+
+def looks_generated(label):
+    """Whether a registered label reads as random letters rather than words."""
+    if len(label) < DGA_MIN_LEN or not label.isascii():
+        return False
+    score = dga_score(label)
+    return score is not None and score < DGA_SCORE and not _words_without_vowels(label.lower())
+
+
+def generated_domain(q):
+    """The registered domain of a looked-up name when its registered label looks made up, else None."""
+    q = (q or "").rstrip(".").lower()
+    if not q or common(q) or lookup_zone(q) or q.endswith(LOCAL_SUFFIXES):
+        return None
+    rd = reg_domain(q)
+    if not rd or "." not in rd or rd in DGA_MEANINGLESS:
+        return None
+    return rd if looks_generated(rd.split(".")[0]) else None
 
 
 RELAYS_FILE = SITE.path("intel", "tailscale-relays.json")  # Tailscale's public relay map, saved by ids-intel-update
@@ -999,7 +1093,344 @@ def services_now(c, names):
     learning = t - first_run(c) < LEARN_DESTS_H * 3600
     made = service_findings(c, names, hits, dev_ip, t, mode="note" if learning else "alert", apps=doms, count=False)
     c.commit()
-    return len(hits), made
+    lan = lan_safely(c, names, list(read_json_lines(os.path.join(cur, "lan.log"))), x["conns"], t)
+    c.commit()
+    return len(hits), made, lan
+
+
+# ---------------------------------------------------------------- the local network itself
+# ARP, DHCP and IPv6 router traffic, from lan-watch.zeek (lan.log). The mirror carries every broadcast and multicast
+# on the trunk (ARP requests, gratuitous ARP, DHCP, router adverts) and unicast to or from the router, so these see
+# into the blind spot of the IP checks: a device mapping its own subnet, or putting itself between devices and the
+# router. Rules and numbers from NetSentinel 1.20's lan_threats.py (same author, MIT), where each was tuned against
+# real false alarms. Run by the hourly check (that hour's lan.log) and every 5 minutes (the hour in progress).
+LAN_LEARN_H = 24          # DHCP servers, IPv6 routers and DHCPv6 servers seen in the first day are this network's own
+ARP_CONFIRM_S = 120       # an address changes hands only when the new MAC claims it twice this close together
+ARP_CONTEST_S = 600       # ... and is "taken" only if the previous owner was heard this recently
+ARP_SWEEP_HOSTS = 24      # one device asking for this many addresses within ARP_SWEEP_WINDOW seconds,
+ARP_SWEEP_SILENT = 12     # ... this many of them addresses nothing was heard from in HEARD_DAYS: mapping the network
+ARP_SWEEP_WINDOW = 60
+SWEEP_LISTEN_S = 3600     # no sweep is judged in the check's first hour: on a new sensor every device is unheard
+ARP_MANY_IPS = 5          # one MAC claiming more addresses than this within ARP_MANY_WINDOW seconds (not the router;
+ARP_MANY_WINDOW = 600     # one doing it in the first day is learned: a Wi-Fi extender in MAC-translation mode does)
+HEARD_DAYS = 7
+PIN_STALE_S = 86400       # a router unheard this long while another MAC answers was replaced, not impersonated
+# Virtual MACs that move between routers by design (VRRP, HSRP, GLBP): a router address moving to one is a failover.
+FAILOVER_MACS = ("00:00:5e:00:01:", "00:00:5e:00:02:", "00:00:0c:07:ac:", "00:00:0c:9f:f", "00:07:b4:")
+MAC_RE = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}")
+LAN_WHAT = {"dhcp": "DHCP server", "ra": "IPv6 router", "dhcp6": "DHCPv6 server",
+            "many": "device answering for many addresses (a Wi-Fi extender?)"}
+
+
+def _mac_ok(m):
+    """A MAC worth tracking: well formed, and neither all zeros nor broadcast."""
+    return bool(MAC_RE.fullmatch(m or "")) and int(m.replace(":", ""), 16) not in (0, 0xFFFFFFFFFFFF)
+
+
+def _randomized(m):
+    """Locally administered: phones and laptops pick these per network."""
+    try:
+        return bool(int(m[:2], 16) & 2)
+    except (ValueError, TypeError):
+        return False
+
+
+def _failover(m):
+    return (m or "").startswith(FAILOVER_MACS)
+
+
+def gateway_macs(conns):
+    """MACs that sent traffic from a router address (its own DNS answers and the like). Not router_macs(): a
+    device relaying other devices' traffic, as an ARP spoofer does, also sends for many addresses."""
+    return {(r.get("orig_l2_addr") or "").lower() for r in conns
+            if r.get("id.orig_h") in GATEWAYS and r.get("orig_l2_addr")}
+
+
+def lan_state(c):
+    row = c.execute("SELECT v FROM meta WHERE k='lan_state'").fetchone()
+    try:
+        st = json.loads(row[0]) if row else {}
+    except ValueError:
+        st = {}
+    for k in ("pins", "binds", "pending", "heard", "learned"):
+        st.setdefault(k, {})
+    for k in LAN_WHAT:
+        st["learned"].setdefault(k, {})
+    st.setdefault("cursor", 0)
+    return st
+
+
+def _confirmed(pending, key, ts):
+    """Whether this is the second claim of key within ARP_CONFIRM_S. A spoofer repeats itself every few seconds to
+    keep caches poisoned; a device rejoining Wi-Fi announces an address it once had, once (NetSentinel: two plugs
+    that both remembered one address took turns "stealing" it hours apart)."""
+    first = pending.pop(key, None)
+    if first is not None and 0 <= ts - first <= ARP_CONFIRM_S:
+        return True
+    pending[key] = ts
+    return False
+
+
+def _pin_check(st, ip, mac, ts):
+    """A router address (IPv4 gateway, or an IPv6 router from its adverts) pinned to its MAC on first sight.
+    Returns None, ("changed", old MAC) or ("claim", pinned MAC)."""
+    pins = st["pins"]
+    p = pins.get(ip)
+    if p is None:
+        pins[ip] = {"mac": mac, "first": ts, "last": ts}
+        return None
+    if p["mac"] == mac:
+        p["last"] = max(p["last"], ts)
+        return None
+    if _failover(mac) or _failover(p["mac"]):
+        return None
+    if ts - p["last"] > PIN_STALE_S:
+        pins[ip] = {"mac": mac, "first": ts, "last": ts}
+        return ("changed", p["mac"])
+    if _confirmed(st["pending"], f"{ip}|{mac}", ts):
+        return ("claim", p["mac"])
+    return None
+
+
+def _bind_check(st, ip, mac, ts):
+    """Any other address: which MAC holds it. Returns (previous MAC, flapping) when another MAC took it, twice in
+    ARP_CONFIRM_S, while the previous one was still in use."""
+    b = st["binds"].get(ip)
+    if b is None:
+        st["binds"][ip] = {"mac": mac, "last": ts, "hist": [mac]}
+        return None
+    if b["mac"] == mac:
+        b["last"] = max(b["last"], ts)
+        return None
+    if not _confirmed(st["pending"], f"{ip}|{mac}", ts):
+        return None
+    prev, prev_last = b["mac"], b["last"]
+    flapping = mac in b["hist"][:-1]
+    b.update(mac=mac, last=ts, hist=(b["hist"] + [mac])[-6:])
+    if _failover(mac) or _failover(prev) or ts - prev_last > ARP_CONTEST_S:
+        return None  # a failover, or an address handed on after the previous device left
+    return prev, flapping
+
+
+def _windows(items, width):
+    """items: [(ts, value)] sorted by ts. The window of `width` seconds with the most distinct values:
+    (distinct values, start ts, end ts)."""
+    best, cnt, j = (set(), 0, 0), collections.Counter(), 0
+    for i, (ts, v) in enumerate(items):
+        cnt[v] += 1
+        while ts - items[j][0] > width:
+            cnt[items[j][1]] -= 1
+            if not cnt[items[j][1]]:
+                del cnt[items[j][1]]
+            j += 1
+        if len(cnt) > len(best[0]):
+            best = (set(cnt), items[j][0], ts)
+    return best
+
+
+def lan_check(c, names, recs, conns, t=None):
+    """The local-network checks over lan.log records (an archived hour, or the hour in progress) and the same span's
+    connections. What depends on order (which MAC holds an address) reads only records past the last run's; the
+    windowed rules (sweeps, many addresses) read them all, and finding keys keep them to one alert."""
+    t = t or now()
+    c.execute("INSERT OR IGNORE INTO meta VALUES('lan_since', ?)", (str(t),))  # also takes the write lock first
+    since = float(c.execute("SELECT v FROM meta WHERE k='lan_since'").fetchone()[0])
+    st = lan_state(c)
+    cursor = st["cursor"]
+    recs = sorted((r for r in recs if isinstance(r.get("ts"), (int, float))), key=lambda r: r["ts"])
+    pins, heard, learned = st["pins"], st["heard"], st["learned"]
+    who = lambda mac, ip=None: names.by_own_mac(mac, ip)
+    made = 0
+    if not st.get("seeded"):  # the first run: every address a device had, so a sweep isn't judged on minutes of ARP
+        for ip, last in c.execute("SELECT ip, last FROM devices WHERE ip IS NOT NULL"):
+            if is_internal(ip):
+                heard[ip] = max(heard.get(ip, 0), last or 0)
+        st["seeded"] = t
+
+    # Addresses in use: anything that sent ARP, started a connection or answered one
+    for r in recs:
+        ip = r.get("ip")
+        if r.get("kind", "").startswith("arp") and ip and is_internal(ip):
+            heard[ip] = max(heard.get(ip, 0), r["ts"])
+    for r in conns:
+        ts = r.get("ts") or 0
+        for side, alive in (("id.orig_h", True), ("id.resp_h", (r.get("resp_pkts") or 0) > 0)):
+            ip = r.get(side)
+            if alive and ip and is_internal(ip):
+                heard[ip] = max(heard.get(ip, 0), ts)
+
+    # Who holds which address (in order, new records only)
+    gw_macs = gateway_macs(conns)
+    for r in recs:
+        ts = r["ts"]
+        if ts <= cursor:
+            continue
+        kind, ip, mac = r.get("kind", ""), r.get("ip"), (r.get("mac") or "").lower()
+        if kind.startswith("arp") and ip and _mac_ok(mac):
+            if ip in GATEWAYS:
+                res = None
+                if mac in gw_macs:  # the router itself, proven by its own traffic from this address: always the pin
+                    p = pins.get(ip) or {"first": ts, "last": ts}
+                    pins[ip] = {"mac": mac, "first": p["first"] if p.get("mac") == mac else ts, "last": ts}
+                else:
+                    res = _pin_check(st, ip, mac, ts)
+                if res and res[0] == "changed":
+                    made += finding(c, "medium", "gateway_changed", mac,
+                                    f"Your router's address {ip} now answers from {who(mac, ip)}; it was "
+                                    f"{res[1]}, which hasn't been heard for a day. Probably a replaced router; if "
+                                    f"you didn't change it, find this device", key=f"gateway_changed|{ip}|{mac}",
+                                    dedupe_h=24 * 7)
+                elif res:
+                    made += finding(c, "high", "gateway_claim", mac,
+                                    f"{who(mac, ip)} claims to be your router {ip} (it said so twice within "
+                                    f"{ARP_CONFIRM_S} s); the router has always been {res[1]}. Devices that believe "
+                                    f"it send their internet traffic through it first (ARP spoofing)",
+                                    key=f"gateway_claim|{ip}|{mac}")
+            elif is_internal(ip) and ip not in SENSOR_IPS and mac not in gw_macs and mac not in \
+                    {p["mac"] for p in pins.values()}:
+                res = _bind_check(st, ip, mac, ts)
+                if res:
+                    prev, flapping = res
+                    both_random = _randomized(mac) and _randomized(prev)
+                    made += finding(c, "medium" if both_random and not flapping else "high", "arp_spoof", mac,
+                                    f"{who(mac, ip)} took over {ip} from {who(prev, ip)} while it was still using it"
+                                    + (", and they keep swapping it back and forth" if flapping else "")
+                                    + ". One device pretending to be another (ARP spoofing), or two set to the same "
+                                    "address" + (" (both MACs are private ones phones pick, so it may also be one "
+                                                 "phone changing its address)" if both_random else ""),
+                                    key=f"arp_spoof|{ip}|{mac}")
+        elif kind == "na" and r.get("target") in pins and _mac_ok(mac) and mac not in gw_macs:
+            tgt = r["target"]
+            res = _pin_check(st, tgt, mac, ts)
+            if res and res[0] == "claim":
+                made += finding(c, "high", "gateway_claim", mac,
+                                f"{who(mac, r.get('ip'))} claims your IPv6 router's address {tgt} (twice within "
+                                f"{ARP_CONFIRM_S} s); the router has always been {res[1]}. ARP spoofing's IPv6 form",
+                                key=f"gateway_claim|{tgt}|{mac}")
+            elif res:
+                made += finding(c, "medium", "gateway_changed", mac,
+                                f"Your IPv6 router {tgt} now answers from {who(mac)}; it was {res[1]}, unheard for a "
+                                f"day. Probably a replaced router", key=f"gateway_changed|{tgt}|{mac}", dedupe_h=24 * 7)
+        st["cursor"] = max(st["cursor"], ts)
+
+    trusted = gw_macs | {p["mac"] for p in pins.values()}
+
+    # ARP sweeps: one device asking who has address after address, most of which nothing uses
+    asks = collections.defaultdict(list)
+    for r in recs:
+        ip, tgt, mac = r.get("ip"), r.get("target"), (r.get("mac") or "").lower()
+        if r.get("kind") != "arp_req" or not ip or not tgt or tgt == ip or mac in trusted or _failover(mac) \
+                or ip in GATEWAYS or ip in SENSOR_IPS or not is_internal(ip) or not is_internal(tgt):
+            continue
+        asks[(mac, ip)].append((r["ts"], tgt))
+    for (mac, ip), xs in asks.items():
+        if len({v for _, v in xs}) < ARP_SWEEP_HOSTS:
+            continue
+        targets, start, end = _windows(xs, ARP_SWEEP_WINDOW)
+        if start < since + SWEEP_LISTEN_S:
+            continue
+        silent = sorted(a for a in targets if heard.get(a, 0) < start - HEARD_DAYS * 86400)
+        if len(targets) >= ARP_SWEEP_HOSTS and len(silent) >= ARP_SWEEP_SILENT:
+            net = net_of(ip)
+            made += finding(c, "high" if SITE.is_iot(ip) or SITE.is_guest(ip) else "medium", "arp_sweep", mac,
+                            f"{who(mac, ip)} ({ip}) asked who has {len(targets)} addresses on {net or 'its network'} "
+                            f"in {max(1, round(end - start))} s, {len(silent)} of them unused (e.g. "
+                            f"{', '.join(silent[:5])}): mapping the network, the first step of a scan or of someone "
+                            f"looking around. Network inventory tools and some phone apps do it too",
+                            key=f"arp_sweep|{mac}")
+
+    # One MAC claiming many addresses: poisoning many devices' entries at the router at once
+    claims = collections.defaultdict(list)
+    for r in recs:
+        ip, mac = r.get("ip"), (r.get("mac") or "").lower()
+        if r.get("kind", "").startswith("arp") and ip and is_internal(ip) and _mac_ok(mac) and mac not in trusted \
+                and not _failover(mac) and ip not in GATEWAYS:
+            claims[mac].append((r["ts"], ip))
+    for mac, xs in claims.items():
+        if len({v for _, v in xs}) <= ARP_MANY_IPS or mac in learned["many"]:
+            continue
+        ips, start, end = _windows(xs, ARP_MANY_WINDOW)
+        if len(ips) > ARP_MANY_IPS and start < since + LAN_LEARN_H * 3600:
+            learned["many"][mac] = start
+            made += finding(c, "info", "lan_learned", mac,
+                            f"Learned {who(mac)} as this network's own {LAN_WHAT['many']} in the first day of this "
+                            f"check: it claimed {len(ips)} addresses ({', '.join(sorted(ips)[:6])})",
+                            key=f"lan_learned|many|{mac}", dedupe_h=24 * 365)
+        elif len(ips) > ARP_MANY_IPS:
+            made += finding(c, "high", "arp_many_ips", mac,
+                            f"{who(mac)} claimed {len(ips)} addresses in {max(1, round((end - start) / 60))} min: "
+                            f"{', '.join(sorted(ips)[:8])}. A device answering for many others is how a whole "
+                            f"network is spoofed at once (a Wi-Fi extender in MAC-translation mode also does it)",
+                            key=f"arp_many|{mac}")
+
+    # DHCP servers and IPv6 routers (lan.log), DHCPv6 servers (connections from port 547 to 546): the first day's
+    # are this network's own; one that turns up later is reported. The router itself is always known.
+    found = []
+    for r in recs:
+        kind, mac, ip = r.get("kind"), (r.get("mac") or "").lower(), r.get("ip")
+        if kind == "dhcp":
+            found.append(("dhcp", r["ts"], mac, ip, r.get("target") or ip, r.get("detail") or ""))
+        elif kind == "ra":
+            found.append(("ra", r["ts"], mac, ip, ip, r.get("detail") or ""))
+    for r in conns:
+        if r.get("proto") != "udp":
+            continue
+        op, rp = r.get("id.orig_p"), r.get("id.resp_p")
+        if op == 547 and rp == 546:
+            found.append(("dhcp6", r.get("ts") or 0, (r.get("orig_l2_addr") or "").lower(), r["id.orig_h"],
+                          r["id.orig_h"], ""))
+        elif op == 546 and rp == 547 and (r.get("resp_pkts") or 0) > 0 and not r["id.resp_h"].startswith("ff"):
+            found.append(("dhcp6", r.get("ts") or 0, (r.get("resp_l2_addr") or "").lower(), r["id.resp_h"],
+                          r["id.resp_h"], ""))
+    for kind, ts, mac, ip, server, detail in found:
+        if not ip or not isinstance(ts, (int, float)) or (mac and not _mac_ok(mac)):
+            continue  # nothing to know it by
+        ids = {x for x in (mac, ip, server) if x}
+        known = learned[kind]
+        if mac in trusted or ids & set(known):
+            if kind == "ra" and ip and _mac_ok(mac):
+                st["pins"].setdefault(ip, {"mac": mac, "first": ts, "last": ts})  # for neighbor-advert claims
+            continue
+        what = LAN_WHAT[kind]
+        if ts < since + LAN_LEARN_H * 3600:
+            for x in ids:
+                known[x] = ts
+            if kind == "ra" and ip and _mac_ok(mac):
+                st["pins"].setdefault(ip, {"mac": mac, "first": ts, "last": ts})
+            made += finding(c, "info", "lan_learned", mac or ip,
+                            f"Learned {who(mac, ip) if mac else ip} ({server}) as this network's own {what} in the "
+                            f"first day of this check", key=f"lan_learned|{kind}|{server}|{mac}", dedupe_h=24 * 365)
+            continue
+        why = {"dhcp": "Whoever answers DHCP tells devices which router and DNS server to use: a travel router, a "
+                       "misconfigured access point or an attack tool",
+               "ra": "Devices accept IPv6 router adverts even on networks without IPv6, which hands it their IPv6 "
+                     "traffic and DNS (how mitm6 works)",
+               "dhcp6": "Windows asks for DHCPv6 even without IPv6 and takes the DNS server it's offered (how mitm6 "
+                        "takes over name lookups)"}[kind]
+        made += finding(c, "high", {"dhcp": "rogue_dhcp", "ra": "rogue_ra", "dhcp6": "rogue_dhcp6"}[kind], mac or ip,
+                        f"A {what} this network doesn't know: {who(mac, ip) if mac else ip} ({server}"
+                        f"{', ' + detail if detail else ''}). {why}", key=f"rogue_{kind}|{server}|{mac}")
+
+    # Keep the state small: addresses unheard for a month, claims that were never confirmed, idle bindings
+    month = t - 30 * 86400
+    st["heard"] = {ip: ts for ip, ts in heard.items() if ts >= month}
+    st["pending"] = {k: ts for k, ts in st["pending"].items() if ts >= st["cursor"] - ARP_CONFIRM_S}
+    st["binds"] = {ip: b for ip, b in st["binds"].items() if b["last"] >= month}
+    c.execute("INSERT OR REPLACE INTO meta VALUES('lan_state', ?)", (json.dumps(st, separators=(",", ":")),))
+    return made
+
+
+def lan_safely(c, names, recs, conns, t=None):
+    """lan_check, but a fault in it never stops the checks around it (it's new; the journal shows the error)."""
+    try:
+        return lan_check(c, names, recs, conns, t)
+    except sqlite3.OperationalError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        print(f"LAN checks failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return 0
+
+
 
 
 # ---------------------------------------------------------------- hourly checks
@@ -1041,6 +1472,7 @@ def analyze_hour(c, names, hour, files, geo):
     ext_dns = collections.Counter()
     dnsq, nxc = collections.Counter(), collections.Counter()  # per client IP, for the learning model
     svc_dns = collections.Counter()  # (client IP, name) for lookups of watched services
+    made_up = collections.defaultdict(lambda: [set(), set()])  # client IP -> [made-up-looking domains, those NXDOMAIN]
     for r in hour_logs(files, "dns"):
         q = (r.get("query") or "").lower()
         o = r.get("id.orig_h")
@@ -1049,6 +1481,11 @@ def analyze_hour(c, names, hour, files, geo):
             svc_dns[(o, q)] += 1
         if lookup_zone(q):
             continue  # a reputation lookup (Zeek's malware-hash check): "no such name" means "not known bad"
+        g = generated_domain(q)
+        if g:
+            made_up[o][0].add(g)
+            if r.get("rcode_name") == "NXDOMAIN":
+                made_up[o][1].add(g)
         if r.get("rcode_name") == "NXDOMAIN":
             nxc[o] += 1
         for a in r.get("answers") or []:
@@ -1336,6 +1773,14 @@ def analyze_hour(c, names, hour, files, geo):
         if len(qs) >= NX_NAMES:
             finding(c, "medium", "dns_nxdomain", o, f"{names.label(o, o)} looked up {len(qs)} names that don't exist "
                     f"in an hour (malware domain generation?), e.g. {', '.join(sorted(qs)[:4])}", key=f"dns_nx|{o}")
+    # Made-up-looking names: far fewer than NX_NAMES, since each one is already odd. Mostly "no such
+    # name" = still searching for its server: high.
+    for o, (gs, nxs) in made_up.items():
+        if len(gs) >= DGA_NAMES and o not in SENSOR_IPS:
+            finding(c, "high" if len(nxs) >= DGA_NAMES else "medium", "dns_dga", o,
+                    f"{names.label(o, o)} looked up {len(gs)} domains with made-up-looking names in an hour "
+                    f"({len(nxs)} of them don't exist), e.g. {', '.join(sorted(gs)[:5])}. Malware that finds its "
+                    f"server by trying names a formula makes up (a DGA) does this", key=f"dns_dga|{o}")
     for (o, dom), n in long_q.items():
         if n >= LONG_LABEL_COUNT:
             finding(c, "medium", "dns_tunnel", o, f"{names.label(o, o)} sent {n} DNS queries with long encoded-looking "
@@ -1390,6 +1835,8 @@ def analyze_hour(c, names, hour, files, geo):
         # Smart-home gear uses its makers' own certificates all the time: a note, listed in the console's Insights
         finding(c, "info" if note.startswith("SSL::") else "low", "notice", who, f"Zeek notice {note} from {names.label(who, who)} ({n}x), e.g. "
                 f"{'; '.join(sorted(s for s in servers if s)[:3])}", key=f"notice|{note}|{who}")
+    # The local network itself: ARP, DHCP and IPv6 routers from lan.log
+    lan_safely(c, names, list(hour_logs(files, "lan")), conns, end)
     c.execute("INSERT OR REPLACE INTO processed VALUES(?, ?)", (hour, now()))
     c.commit()
     return len(conns)
@@ -1728,8 +2175,9 @@ def main():
             print(f"watched services: learned what is already in use from {seeded[0]} hour(s) of logs, "
                   f"{seeded[1]} note(s)")
         if a.services:
-            n, made = services_now(c, names)
-            print(f"watched services, hour in progress: {n} in use, {made} new finding(s)")
+            n, made, lan = services_now(c, names)
+            print(f"watched services, hour in progress: {n} in use, {made} new finding(s); "
+                  f"local network: {lan} new finding(s)")
             return
     except sqlite3.OperationalError as e:
         if not a.services:
