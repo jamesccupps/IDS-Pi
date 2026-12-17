@@ -289,7 +289,10 @@ def collect(cursor, now, names, hits=None):
                      "lan_learned": "Learned part of your network",
                      "tailscale_leak": "Tailscale traffic leaking out the home network",
                      "isp_neighbor": "Traffic to another customer of your internet provider",
-                     "unifi_wan": "Your router's internet address changed"
+                     "unifi_wan": "Your router's internet address changed",
+                     "ip_tunnel": "A device tunnelling through the router",
+                     "foreign_private": "Reached a private network that isn't yours",
+                     "stray_address": "A device using an address outside your networks"
                      }.get(kind, kind.replace("_", " ").capitalize())
             m = NOTICE_RE.match(detail) if kind == "notice" else None
             if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest

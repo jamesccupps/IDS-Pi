@@ -28,6 +28,19 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   subnets your block rules stop from reaching 100.64.0.0/10, so traffic the router loops back to itself is told
   apart, and a TCP connection from it isn't "from the internet". Leaving CGNAT for a public address is a finding
   (`unifi_wan`; high when port forwards or UPnP are on, since the internet can reach them now).
+- **Traffic that was neither "yours" nor "the internet".** Sorting a week of connections by address class showed
+  what no check looked at:
+  - **IPv6 by device**: your networks are IPv4, so a device's IPv6 traffic skipped every check. A global or
+    unique-local IPv6 address sent from a known device's MAC is now that device's, in its network.
+  - **Tunnels Zeek unwraps** (Teredo, as game consoles use): the inner connections carry no MAC, so they're tied to
+    the device that opened the tunnel (tunnel.log) and checked as its traffic. A device's first tunnel of a kind is
+    `ip_tunnel` (learned in the check's first day and from the last week's tunnel.log; medium after). Only tunnel.log
+    counts: Zeek's service label calls QUIC on UDP 443 "ayiya".
+  - **Private networks that aren't yours** (`foreign_private`): an answered connection to 10/8, 172.16/12 or
+    192.168/16 outside your networks (a device with another network's fixed address, the provider's modem, a route
+    someone set up). Tries nothing answers (Tailscale probing peers, Windows update peers) stay quiet.
+  - **Devices without one of your addresses** (`stray_address`): sending from 169.254.x.x or another non-home
+    address, from conn.log and ARP. Low for a known device, medium for one never seen.
 
 ### Fixed
 - **A big upload that wasn't.** A connection open for days (Tailscale, a VPN) put its whole lifetime's bytes
@@ -38,6 +51,10 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 - **New software that wasn't.** A device's own TLS asking for another protocol (an air quality monitor
   reaching its cloud over MQTT instead of HTTP) changed its JA4 fingerprint and read as new software. The check
   now compares only the TLS version and the cipher and extension hashes.
+- **URLhaus and ThreatFox with an abuse.ch key.** Their old download pages answer 410 Gone, so with a key the
+  update failed. They now use abuse.ch's v2 exports (the key is part of the address there; it never appears in
+  a message). URLhaus lists only online URLs, and never a shared platform or public code CDN as a whole host
+  (`cdn.jsdelivr.net` would have made ordinary browsing a threat contact); ThreatFox needs 50% confidence.
 
 ### Updating
 `sudo ids-pi update` installs it and restarts Zeek, which then writes `lan.log`. For its first day the new

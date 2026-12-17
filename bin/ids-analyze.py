@@ -115,13 +115,22 @@ TRUSTED = set(SITE.trusted_networks())  # your networks that aren't IoT or guest
 
 
 def in_net(ip, name):
+    if ip in V6_HOME:
+        return V6_HOME[ip] == name
     try:
         return ipaddress.ip_address(ip) in NETS[name]
     except ValueError:
         return False
 
 
+# A home device's IPv6 addresses -> its network, for this run (home_v6()). The networks above are IPv4, so without it
+# every IPv6 connection of a home device would fall outside every check.
+V6_HOME = {}
+
+
 def net_of(ip):
+    if ip in V6_HOME:
+        return V6_HOME[ip]
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
@@ -253,6 +262,227 @@ def isp_shared(c, shared, shared_dns, wan, label):
             finding(c, sev, "isp_neighbor", dev, text, key=f"isp_neighbor|{dev}|{sev}",
                     dedupe_h=24 * 7 if sev == "low" else 24)
 
+
+
+# ---------------------------------------------------------------- coverage gaps
+# Traffic that is neither "one of your networks" nor "public internet" would never reach a check. Found by sorting a
+# week of connections by what kind of address each side is: a game console's Teredo (IPv6 inside UDP through the
+# router), IPv6 in general, private addresses of other networks, and devices with no address of yours.
+
+V6_KEEP_S = 7 * 86400
+TUNNEL_KEEP_S = 2 * 86400
+TUNNEL_LEARN_S = 24 * 3600
+TUNNEL_TYPES = {"TEREDO": "Teredo", "AYIYA": "AYIYA", "GTPV1": "GTP", "IP": "IP-in-IP", "GRE": "GRE",
+                "VXLAN": "VXLAN", "GENEVE": "Geneve", "HTTP": "HTTP CONNECT", "SOCKS": "SOCKS"}
+ULA, UNICAST6 = ipaddress.ip_network("fc00::/7"), ipaddress.ip_network("2000::/3")  # what devices get
+PRIVATE_V4 = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def _v6_mine(ip):
+    """An IPv6 address a home device could own: global unicast (2000::/3, Teredo included) or unique-local. Not
+    link-local, multicast or unassigned space, which is_global calls public (a garbled record's '::4739:0:0:2c:7efd'
+    would otherwise be mapped to a device)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.version == 6 and (a in UNICAST6 or a in ULA)
+
+
+def load_v6(c, t):
+    V6_HOME.clear()
+    for ip, net in c.execute("SELECT ip, net FROM v6home WHERE last > ?", (t - V6_KEEP_S,)):
+        if net in NETS:
+            V6_HOME[ip] = net
+
+
+def home_v6(c, conns, tunnel_recs, routers, t):
+    """Who the IPv6 addresses on the mirror belong to. Fills V6_HOME (kept in table v6home for a week, so an hour with
+    only replies still knows them) and returns {(device, tunnel kind): [connections inside, first ts]}.
+    - Native IPv6: a global or unique-local address sent from the MAC of a known home device is that device's.
+    - Tunnels Zeek unwraps (Teredo, ...): the connections inside carry no MAC, only their outer connection's id
+      (tunnel_parents); its sender in tunnel.log is the home device (the outer conn record adds its MAC). Per tunnel,
+      the inner address that starts the most connections is the device's; its inner records get the device's MAC, so
+      every check sees them as that device's traffic. Only tunnel.log counts as a tunnel: Zeek's service label alone
+      isn't proof (it calls QUIC on UDP 443 "ayiya", and nothing is unwrapped)."""
+    load_v6(c, t)
+    mac_net, ip_mac = {}, {}
+    for key, ip, net in c.execute("SELECT key, ip, net FROM devices"):
+        if key and MAC_RE.fullmatch(key) and net in NETS:
+            mac_net[key] = net
+            if ip and ":" not in ip:
+                ip_mac.setdefault(ip, key)
+    for r in conns:
+        o, m = r.get("id.orig_h") or "", (r.get("orig_l2_addr") or "").lower()
+        if m and ":" not in o and m not in routers and net_of(o):
+            mac_net[m] = net_of(o)
+            ip_mac[o] = m
+    outer = {uid: (ip, mac, kind) for uid, ip, mac, kind in
+             c.execute("SELECT uid, ip, mac, kind FROM tunnels WHERE t > ?", (t - TUNNEL_KEEP_S,))}
+
+    def note_outer(uid, ip, mac, kind, ts):
+        if uid and ip and ":" not in ip and net_of(ip):
+            mac = mac or ip_mac.get(ip) or (outer.get(uid) or (None, None, None))[1]
+            outer[uid] = (ip, mac, kind)
+            c.execute("INSERT OR REPLACE INTO tunnels VALUES(?,?,?,?,?)", (uid, ip, mac, kind, ts or t))
+
+    for r in tunnel_recs:
+        kind = TUNNEL_TYPES.get(str(r.get("tunnel_type") or "").split("::")[-1].upper())
+        if kind:
+            note_outer(r.get("uid"), r.get("id.orig_h"), None, kind, r.get("ts"))
+    for r in conns:  # the outer connection's own record gives the MAC (tunnel.log has only addresses)
+        u = r.get("uid")
+        if u in outer and not outer[u][1] and r.get("orig_l2_addr"):
+            note_outer(u, outer[u][0], r["orig_l2_addr"].lower(), outer[u][2], r.get("ts"))
+    used = {}
+    this_hour = {r.get("uid") for r in conns} | {r.get("uid") for r in tunnel_recs}
+    for uid, (ip, mac, kind) in outer.items():
+        if uid in this_hour:
+            used.setdefault((mac or ip, kind), [0, t])
+    inner = collections.defaultdict(list)  # outer uid -> its inner records
+    for r in conns:
+        for u in r.get("tunnel_parents") or []:
+            if u in outer:
+                inner[u].append(r)
+                break
+    for u, rows in inner.items():
+        ip, mac, kind = outer[u]
+        net = net_of(ip)
+        starts = collections.Counter(r.get("id.orig_h") for r in rows if _v6_mine(r.get("id.orig_h") or ""))
+        if not starts or not net:
+            continue
+        mine = starts.most_common(1)[0][0]
+        V6_HOME[mine] = net
+        c.execute("INSERT OR REPLACE INTO v6home VALUES(?,?,?,?)", (mine, mac or "", net, t))
+        for r in rows:
+            if r.get("id.orig_h") == mine and mac:
+                r["orig_l2_addr"] = mac
+        u2 = used.setdefault((mac or ip, kind), [0, t])
+        u2[0] += len(rows)
+        u2[1] = min(u2[1], min(r.get("ts") or t for r in rows))
+    for r in conns:
+        o, m = r.get("id.orig_h") or "", (r.get("orig_l2_addr") or "").lower()
+        if m and m in mac_net and m not in routers and _v6_mine(o) and not r.get("tunnel_parents"):
+            if V6_HOME.get(o) != mac_net[m]:
+                V6_HOME[o] = mac_net[m]
+            c.execute("INSERT OR REPLACE INTO v6home VALUES(?,?,?,?)", (o, m, mac_net[m], t))
+    c.execute("DELETE FROM v6home WHERE last < ?", (t - V6_KEEP_S,))
+    c.execute("DELETE FROM tunnels WHERE t < ?", (t - TUNNEL_KEEP_S,))
+    return used
+
+
+def tunnel_seed(c, t):
+    """The first time: the last week's tunnel.log archives, learned without findings (a game console's Teredo)."""
+    for path in glob.glob(os.path.join(LOGDIR, "20??-??-??", "tunnel.*.log.gz")):
+        try:
+            if os.path.getmtime(path) < t - 7 * 86400:
+                continue
+            for r in read_json_lines(path):
+                kind = TUNNEL_TYPES.get(str(r.get("tunnel_type") or "").split("::")[-1].upper())
+                ip = r.get("id.orig_h") or ""
+                if not kind or ":" in ip or not net_of(ip):
+                    continue
+                row = c.execute("SELECT key FROM devices WHERE ip=? ORDER BY last DESC LIMIT 1", (ip,)).fetchone()
+                dev = row[0] if row and MAC_RE.fullmatch(row[0] or "") else ip
+                c.execute("INSERT OR IGNORE INTO tunnel_seen VALUES(?,?,?,?)", (dev, kind, r.get("ts") or t, r.get("ts") or t))
+        except (OSError, ValueError, EOFError):
+            continue
+
+
+def tunnel_notes(c, used, label, t):
+    """A device using a tunnel through the router (Teredo and the like) for the first time. Its first day here is
+    learned (info); after that a new device/tunnel pair is medium. What travels inside is checked like any traffic."""
+    if not c.execute("SELECT 1 FROM meta WHERE k='tunnel_since'").fetchone():
+        c.execute("INSERT OR IGNORE INTO meta VALUES('tunnel_since', ?)", (str(t),))
+        tunnel_seed(c, t)
+    since = float(c.execute("SELECT v FROM meta WHERE k='tunnel_since'").fetchone()[0])
+    for (dev, kind), (n, ts) in used.items():
+        if c.execute("SELECT 1 FROM tunnel_seen WHERE device=? AND kind=?", (dev, kind)).fetchone():
+            c.execute("UPDATE tunnel_seen SET last=? WHERE device=? AND kind=?", (ts, dev, kind))
+            continue
+        c.execute("INSERT INTO tunnel_seen VALUES(?,?,?,?)", (dev, kind, ts, ts))
+        learning = t - since < TUNNEL_LEARN_S
+        inside = (f"{n} connection{'s' if n != 1 else ''} inside it this hour, checked like any other traffic"
+                  if n else "nothing inside it yet")
+        if learning:
+            finding(c, "info", "ip_tunnel", dev, f"{label(dev)} uses a {kind} tunnel through the router ({inside}). "
+                    f"Learned: seen in the check's first day", key=f"ip_tunnel|{dev}|{kind}", dedupe_h=24 * 365)
+        else:
+            finding(c, "medium", "ip_tunnel", dev, f"{label(dev)} started using a {kind} tunnel through the router: "
+                    f"traffic (usually IPv6) carried inside ordinary packets, past what the router sees ({inside}). "
+                    f"Game consoles use Teredo for multiplayer; on a computer or a smart-home device it's unusual",
+                    key=f"ip_tunnel|{dev}|{kind}", dedupe_h=24 * 365)
+
+
+def is_foreign_private(ip):
+    """A private IPv4 address that isn't one of your networks (10/8, 172.16/12, 192.168/16)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.version == 4 and any(a in n for n in PRIVATE_V4) and net_of(ip) is None
+
+
+def foreign_findings(c, foreign, label):
+    """Answered traffic with a private address that isn't one of your networks. Tries nothing answers are left
+    out: Tailscale probing other sites' addresses and Windows looking for update peers do that all day."""
+    answered = lambda x: (x[5] or 0) > 0 or x[3] in ESTABLISHED
+    for dev, rows in foreign.items():
+        got = [x for x in rows if answered(x)]
+        if not got:
+            continue
+        dests = sorted({x[0] for x in got})
+        ports = sorted({x[1] for x in got if x[1] is not None})
+        sent = sum(x[4] or 0 for x in got)
+        sev = "high" if sent >= 5e6 else "medium"
+        finding(c, sev, "foreign_private", dev,
+                f"{label(dev)} exchanged traffic with {', '.join(dests[:3])}{' and others' if len(dests) > 3 else ''}, "
+                f"port{'s' if len(ports) != 1 else ''} {', '.join(map(str, ports[:5]))}: a private address that isn't one "
+                f"of your networks. {len(got)} connection{'s' if len(got) != 1 else ''} answered, {_size(sent)} sent. "
+                f"Something outside your own networks answered: a device with a fixed address from another network, "
+                f"your provider's modem or fiber box, or a route someone set up", key=f"foreign_private|{dev}|{sev}")
+
+
+def stray_devices(c, conns, lan_recs, routers, names, skip=()):
+    """Devices sending from an IPv4 address outside your networks (a console that self-assigned 169.254.x.x when DHCP
+    didn't answer, an access point on its factory fallback address). They aren't in the device list, so no other check
+    looks at them. From conn.log and lan.log's ARP."""
+    seen = collections.Counter()
+    known = {k for (k,) in c.execute("SELECT key FROM devices") if k and MAC_RE.fullmatch(k)}
+    for r in conns:
+        o, m = r.get("id.orig_h") or "", (r.get("orig_l2_addr") or "").lower()
+        if m and ":" not in o and net_of(o):
+            known.add(m)
+
+    def note(ip, m):
+        if not m or not ip or ":" in ip or ip == "0.0.0.0" or m in routers or ip in SENSOR_IPS or ip in skip:
+            return
+        if net_of(ip) or is_public(ip) or ip.startswith(("127.", "224.", "239.", "255.")):
+            return
+        seen[(m, ip)] += 1
+
+    for r in conns:
+        note(r.get("id.orig_h") or "", (r.get("orig_l2_addr") or "").lower())
+    for r in lan_recs:
+        if r.get("kind") in ("arp_req", "arp_rep"):
+            note(r.get("ip") or "", (r.get("mac") or "").lower())
+    for (m, ip), n in seen.items():
+        self_assigned = ip.startswith("169.254.")
+        if m in known:
+            what = (f"used the self-assigned address {ip} (what a network adapter gives itself when no DHCP server "
+                    f"answers)" if self_assigned else
+                    f"sent from {ip}, an address outside your networks (set by hand, or kept from another network)")
+            finding(c, "low", "stray_address", m, f"{names.by_own_mac(m, ip)} {what}: {n} time{'s' if n != 1 else ''} "
+                    f"this hour. The other checks only see a device by its address in your networks",
+                    key=f"stray_address|{m}|{'169.254' if self_assigned else ip}", dedupe_h=24 * 7)
+        else:
+            who = names.by_own_mac(m, ip)
+            who = f"An unknown device [{m}]" if who.startswith("an unknown") else f"{who}, not in the device list,"
+            finding(c, "medium", "stray_address", m, f"{who} is sending from {ip}, an address outside your networks "
+                    f"({n} time{'s' if n != 1 else ''} this hour). "
+                    f"{'It gave itself that address (no DHCP answer). ' if self_assigned else ''}A device plugged in "
+                    f"with a fixed address from another network does this, and so does one that keeps off the device "
+                    f"list on purpose", key=f"stray_address|{m}|{'169.254' if self_assigned else ip}", dedupe_h=24 * 7)
 
 
 TWO_PART = {"co", "com", "net", "org", "gov", "ac", "edu", "ne", "or"}
@@ -493,6 +723,9 @@ def db():
                                        n INTEGER, sent INTEGER, recv INTEGER, stacks TEXT, host TEXT,
                                        PRIMARY KEY(device, service));
     CREATE TABLE IF NOT EXISTS longconn(uid TEXT PRIMARY KEY, t REAL, ob INTEGER, rb INTEGER, host TEXT);
+    CREATE TABLE IF NOT EXISTS v6home(ip TEXT PRIMARY KEY, mac TEXT, net TEXT, last REAL);
+    CREATE TABLE IF NOT EXISTS tunnels(uid TEXT PRIMARY KEY, ip TEXT, mac TEXT, kind TEXT, t REAL);
+    CREATE TABLE IF NOT EXISTS tunnel_seen(device TEXT, kind TEXT, first REAL, last REAL, PRIMARY KEY(device, kind));
     """)
     if not c.execute("SELECT v FROM meta WHERE k='first_run'").fetchone():
         c.execute("INSERT INTO meta VALUES('first_run', ?)", (str(now()),))
@@ -1211,6 +1444,7 @@ def services_now(c, names):
     files = {k: os.path.join(cur, k + ".log") for k in ("conn", "ssl", "http", "dns", "conn_long")}
     x = service_inputs({k: p for k, p in files.items() if os.path.exists(p)})
     t = now()
+    load_v6(c, t)
     hits, dev_ip, doms = collect_services(x["conns"], router_macs(x["conns"]), x["uid_host"], x["uid_ja4"],
                                           x["ip_name"], x["svc_dns"], suricata_remote(t - 3900), x["uid_ends"],
                                           x["long_rows"], _device_of(c))
@@ -1565,7 +1799,7 @@ def router_macs(conns):
     gw = set()
     for r in conns:
         m = (r.get("orig_l2_addr") or "").lower()
-        if m and is_internal(r["id.orig_h"]):
+        if m and ":" not in r["id.orig_h"] and is_internal(r["id.orig_h"]):
             ips_per_mac[m].add(r["id.orig_h"])
             if r["id.orig_h"] in GATEWAYS:
                 gw.add(m)  # the router's own MAC, also on quiet hours when it routed for only a few devices
@@ -1623,6 +1857,7 @@ def analyze_hour(c, names, hour, files, geo):
     conns = list(hour_logs(files, "conn"))
     long_rows = list(hour_logs(files, "conn_long"))
     routers = router_macs(conns)
+    tun_used = home_v6(c, conns + long_rows, list(hour_logs(files, "tunnel")), routers, files.get("_end") or now())
     dhcp_names = {}
     for r in hour_logs(files, "dhcp"):
         mac = (r.get("mac") or "").lower()
@@ -1700,6 +1935,7 @@ def analyze_hour(c, names, hour, files, geo):
     dev_hosts = set()   # (device, ip, registered domain) actually connected to (TLS / HTTP)
     ip_macs = collections.defaultdict(set)  # internal IPv4 -> the device MACs that sent from it this hour
     shared = collections.defaultdict(list)  # device -> [(dest, port, proto, state, out, in, client IP)] in 100.64/10
+    foreign = collections.defaultdict(list)  # the same for private addresses that aren't your networks
     first_ts = min((r["ts"] for r in conns), default=None)
 
     for r in conns:
@@ -1711,7 +1947,8 @@ def analyze_hour(c, names, hour, files, geo):
         ob, rb = shares.get(r.get("uid")) or (r.get("orig_bytes") or 0, r.get("resp_bytes") or 0)
         dev = mac if (o_int and mac) else o
         if o_int:
-            dev_ip[dev] = o
+            if ":" not in o or dev not in dev_ip:  # a device's IPv4 address names it when it has one
+                dev_ip[dev] = o
             if mac and ":" not in o and o != "0.0.0.0" and not o.startswith("169.254."):
                 ip_macs[o].add(mac)
             b = dev_bytes[dev]
@@ -1749,6 +1986,9 @@ def analyze_hour(c, names, hour, files, geo):
             continue
         if is_shared(resp, wan["addresses"]):
             shared[dev].append((resp, r.get("id.resp_p"), r.get("proto"), state, ob, rb, o))
+            continue
+        if is_foreign_private(resp):
+            foreign[dev].append((resp, r.get("id.resp_p"), r.get("proto"), state, ob, rb, o))
             continue
         if not is_public(resp):
             continue
@@ -1811,6 +2051,9 @@ def analyze_hour(c, names, hour, files, geo):
         b[1] += rb
         if is_shared(resp, wan["addresses"]):
             shared[dev].append((resp, r.get("id.resp_p"), r.get("proto"), "open", ob, rb, o))
+            continue
+        if is_foreign_private(resp):
+            foreign[dev].append((resp, r.get("id.resp_p"), r.get("proto"), "open", ob, rb, o))
             continue
         if not is_public(resp):
             continue
@@ -1993,6 +2236,8 @@ def analyze_hour(c, names, hour, files, geo):
                     f"({len(nxs)} of them don't exist), e.g. {', '.join(sorted(gs)[:5])}. Malware that finds its "
                     f"server by trying names a formula makes up (a DGA) does this", key=f"dns_dga|{o}")
     isp_shared(c, shared, shared_dns, wan, label)
+    foreign_findings(c, foreign, label)
+    tunnel_notes(c, tun_used, label, files.get("_end") or now())
     for (o, dom), n in long_q.items():
         if n >= LONG_LABEL_COUNT:
             finding(c, "medium", "dns_tunnel", o, f"{names.label(o, o)} sent {n} DNS queries with long encoded-looking "
@@ -2048,7 +2293,9 @@ def analyze_hour(c, names, hour, files, geo):
         finding(c, "info" if note.startswith("SSL::") else "low", "notice", who, f"Zeek notice {note} from {names.label(who, who)} ({n}x), e.g. "
                 f"{'; '.join(sorted(s for s in servers if s)[:3])}", key=f"notice|{note}|{who}")
     # The local network itself: ARP, DHCP and IPv6 routers from lan.log
-    lan_safely(c, names, list(hour_logs(files, "lan")), conns, end)
+    lan_recs = list(hour_logs(files, "lan"))
+    lan_safely(c, names, lan_recs, conns, end)
+    stray_devices(c, conns, lan_recs, routers, names, wan["addresses"])  # the router's own address: looped back
     c.execute("INSERT OR REPLACE INTO processed VALUES(?, ?)", (hour, now()))
     c.commit()
     return len(conns)

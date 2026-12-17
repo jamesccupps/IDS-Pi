@@ -1221,6 +1221,9 @@ KIND_TITLES = {"anomaly": "Unusual behaviour", "new_device": "New device", "into
                "tailscale_leak": "Tailscale traffic leaking out the home network",
                "isp_neighbor": "Traffic to another customer of your internet provider",
                "unifi_wan": "Your router's internet address changed",
+               "ip_tunnel": "A device tunnelling through the router",
+               "foreign_private": "Reached a private network that isn't yours",
+               "stray_address": "A device using an address outside your networks",
                "dns_bypass": "DNS that goes around the router", "odd_port": "Unusual port"}
 # Zeek's own names for what it noticed, in plain words (the console and the phone alert both use these)
 NOTE_TITLES = {"DomainIntel::Malicious_Domain": "Lookup of a known-bad domain",

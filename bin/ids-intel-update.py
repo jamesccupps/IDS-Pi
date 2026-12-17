@@ -5,7 +5,7 @@ Writes /opt/zeek/share/zeek/site/intel/feeds.intel atomically; Zeek re-reads it 
 ThreatFox only exports the last 48 h, so its indicators are kept in a local cache for 90 days.
 A feed that fails keeps its previous entries (from the last good copy) instead of vanishing.
 """
-import csv, io, ipaddress, json, os, re, sys, time, urllib.request
+import csv, io, ipaddress, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
@@ -69,6 +69,29 @@ def refresh_tailscale_relays():
     return f"Tailscale relays: {len(relays)} addresses"
 
 
+# abuse.ch's exports since mid-2025: the Auth-Key is part of the address (the old /downloads/ and /export/ pages
+# answer 410 Gone).
+ABUSECH_EXPORT = "https://{api}.abuse.ch/v2/files/exports/{key}/{name}"
+THREATFOX_MIN_CONFIDENCE = 50  # as NetSentinel: below it, too many guesses to raise an alert on
+
+
+def abusech_export(api, name):
+    """One abuse.ch v2 export. The address holds the key, so it never goes into a message: errors say only what
+    failed (and the exception chain, which could quote the address, is dropped)."""
+    key = abusech_key()
+    if not key:
+        raise Skipped("needs a free abuse.ch Auth-Key in " + ABUSECH_KEY_FILE)
+    url = ABUSECH_EXPORT.format(api=api, key=urllib.parse.quote(key, safe=""), name=name)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Auth-Key": key})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{api} export answered HTTP {e.code}") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise RuntimeError(f"{api} export: {type(e).__name__}") from None
+
+
 def public_ip(s):
     try:
         ip = ipaddress.ip_address(s)
@@ -100,19 +123,26 @@ def sslbl():
 
 
 def urlhaus():
-    out = []
-    for line in fetch("https://urlhaus.abuse.ch/downloads/hostfile/", auth=True).splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and not line.startswith("#"):
-            host = parts[1].strip().lower().rstrip(".")
+    """URLs serving malware now (the CSV export: id, dateadded, url, url_status, ...; online ones only). The host is
+    listed too, except the big shared platforms where one bad file doesn't make the site bad (the URL still is)."""
+    out, hosts = [], set()
+    text = abusech_export("urlhaus-api", "recent.csv")
+    for row in csv.reader(l for l in text.splitlines() if l and not l.startswith("#")):
+        if len(row) < 4 or row[3].strip().lower() != "online":
+            continue
+        url = row[2].strip()
+        try:
+            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        except ValueError:
+            continue
+        if host and host not in hosts and not shared_host(host):
+            hosts.add(host)
             if public_ip(host):
                 out.append((host, "Intel::ADDR", "abuse.ch URLhaus", "malware distribution host", "T"))
-            elif "." in host:
+            elif "." in host and not re.fullmatch(r"[0-9.]+", host):
                 out.append((host, "Intel::DOMAIN", "abuse.ch URLhaus", "malware distribution host", "T"))
-    for line in fetch("https://urlhaus.abuse.ch/downloads/text_online/", auth=True).splitlines():
-        line = line.strip()
-        if line.startswith("http://"):  # Zeek only sees full URLs in cleartext HTTP
-            out.append((line[len("http://"):], "Intel::URL", "abuse.ch URLhaus", "online malware URL", "T"))
+        if url.startswith("http://"):  # Zeek only sees full URLs in cleartext HTTP
+            out.append((url[len("http://"):], "Intel::URL", "abuse.ch URLhaus", "online malware URL", "T"))
     return out
 
 
@@ -123,12 +153,17 @@ def threatfox():
     except (OSError, ValueError):
         cache = {}
     now = time.time()
-    text = fetch("https://threatfox.abuse.ch/export/csv/recent/", auth=True)
-    rows = csv.reader(l for l in text.splitlines() if l and not l.startswith("#"))
-    for row in rows:
-        if len(row) < 8:
+    doc = json.loads(abusech_export("threatfox-api", "recent.json"))  # {id: [record]} or a list of records
+    groups = doc.values() if isinstance(doc, dict) else doc if isinstance(doc, list) else []
+    records = [r for g in groups for r in (g if isinstance(g, list) else [g]) if isinstance(r, dict)]
+    for rec in records:
+        try:
+            if int(rec.get("confidence_level") or 0) < THREATFOX_MIN_CONFIDENCE:
+                continue
+        except (TypeError, ValueError):
             continue
-        value, kind, threat, malware = row[2].strip(), row[3].strip(), row[4].strip(), row[7].strip()
+        value, kind = str(rec.get("ioc_value") or "").strip(), str(rec.get("ioc_type") or "").strip()
+        threat, malware = str(rec.get("threat_type") or "").strip(), str(rec.get("malware_printable") or "").strip()
         if kind == "ip:port":
             ip = public_ip(value.rsplit(":", 1)[0].strip("[]"))
             if ip:
@@ -198,6 +233,23 @@ SHARED_HOSTS = {"docs.google.com", "sites.google.com", "drive.google.com", "form
                 "github.io", "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "blogspot.com",
                 "weebly.com", "wixsite.com", "webflow.io", "netlify.app", "vercel.app", "glitch.me", "ipfs.io",
                 "bit.ly", "t.co", "tinyurl.com", "linktr.ee", "notion.site", "canva.site", "s3.amazonaws.com"}
+
+# URLhaus lists files on these too: the URL is listed, never the whole host.
+URLHAUS_SHARED = {"github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "gist.github.com",
+                  "gist.githubusercontent.com", "gitlab.com", "bitbucket.org", "cdn.discordapp.com",
+                  "media.discordapp.net", "discord.com", "dl.dropboxusercontent.com", "drive.usercontent.google.com",
+                  "mega.nz", "archive.org", "pastebin.com", "paste.ee", "transfer.sh", "files.catbox.moe",
+                  "anonfiles.com", "sourceforge.net", "downloads.sourceforge.net", "codeload.github.com"}
+# ... and on public code/file CDNs, matched with every subdomain: URLhaus lists cdn.jsdelivr.net, which ordinary web
+# pages load from, so listing the host would turn everyday browsing into "threat contact" alerts.
+URLHAUS_SHARED_DOMAINS = ("jsdelivr.net", "unpkg.com", "githack.com", "statically.io", "cdnjs.cloudflare.com",
+                          "googleusercontent.com", "githubusercontent.com", "sharepoint.com", "dropboxusercontent.com",
+                          "discordapp.com", "discordapp.net", "1drv.com", "box.com", "wetransfer.com")
+
+
+def shared_host(host):
+    return (host in SHARED_HOSTS or host in URLHAUS_SHARED
+            or any(host == d or host.endswith("." + d) for d in URLHAUS_SHARED_DOMAINS))
 
 BAD_DOMAINS = SITE.path("zeek_intel", "bad-domains.txt")
 

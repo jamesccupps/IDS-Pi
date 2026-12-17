@@ -180,6 +180,23 @@ are. A device sending there is either leaking traffic meant for Tailscale or tal
 - A gateway rule blocking 100.64.0.0/10 going out to the internet is safe: Tailscale never needs that path, and
   traffic to the router's own address stays inside the gateway.
 
+## Traffic that is neither yours nor the internet
+
+The checks above ask "is this one of your networks?" and "is this the internet?". Traffic that is neither would
+never reach a check, so a week of connections was sorted by what kind of address each side is. Four classes came
+out, each now handled:
+
+| Class | How it's handled | Finding |
+|---|---|---|
+| A device's IPv6 | a global (2000::/3) or unique-local address sent from a known device's MAC is that device's, kept a week (`v6home`) and read by every check | the usual ones |
+| Tunnels Zeek unwraps (Teredo, ...) | inner records carry no MAC, only their outer connection's id; tunnel.log ties it to the device, whose MAC the inner records get | `ip_tunnel` for a device's first tunnel of a kind |
+| Private networks that aren't yours | answered connections only | `foreign_private`, high at 5 MB+ |
+| Devices on addresses outside your networks | conn.log and lan.log's ARP, by MAC | `stray_address`, low if known, medium if not |
+
+Zeek's protocol detection labels QUIC on UDP 443 as "ayiya" (a tunnel protocol) without unwrapping anything, so only
+tunnel.log counts as a tunnel. Python's `is_global` calls unassigned IPv6 space public, so a device's IPv6 address
+must be in 2000::/3 or fc00::/7.
+
 ## The learning model
 
 Each device gets an hourly profile of 11 numbers: upload, download, connections, internet destinations,
