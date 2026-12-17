@@ -47,6 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
   claiming to be your router or taking over another device's address (ARP spoofing), and a DHCP server, IPv6
   router or DHCPv6 server that isn't your router (mitm6). Read from broadcasts the mirror carries from every
   network, so it sees some of what happens inside one switch, too. Every 5 minutes.
+- **Your provider's shared range (CGNAT)**: Tailscale lookups or connections leaking out the home network instead
+  of through the tunnel, and traffic with your internet provider's other customers. With UniFi, also your
+  router's internet address leaving CGNAT for a public one.
 - **A learning model per device**: each device's hourly behaviour against its own normal for that time of day.
   It flags "uploaded 1.8 GB (usually ~20 MB around this time)".
 - **The packets, kept**: every packet for a few days, the start of every connection for a few weeks, and each

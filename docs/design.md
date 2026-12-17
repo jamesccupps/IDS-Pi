@@ -155,6 +155,31 @@ It sees a device mapping the network or spoofing an address even inside one swit
 broadcasts or go to the router; the connections that follow inside the switch stay out of sight. A spoofer that
 poisons only one other device, with unicast that never reaches the router, gets past it.
 
+## Your provider's shared range (CGNAT)
+
+Many home connections sit behind the provider's carrier-grade NAT: the router's internet address is in
+100.64.0.0/10 (RFC 6598), shared space that is neither private nor on the internet, so `is_global` is False for
+it and checks written as "internet = global" skip it. Tailscale numbers its devices from the same range, but its
+traffic travels inside the tunnel. So on the mirror a 100.64.x.x address is one of two things: the router's own
+internet address (traffic the router loops back to itself) or the provider's network, where its other customers
+are. A device sending there is either leaking traffic meant for Tailscale or talking to someone else's network.
+
+| Finding | What | Severity |
+|---|---|---|
+| `tailscale_leak` | Lookups to 100.100.100.100 (Tailscale's DNS address) or connections to one of your own Tailscale addresses (from the netmap) through the home network | medium; low where your router drops the range (weekly); high if something answered |
+| `isp_neighbor` | Anything else in the range | answered: high (medium while the router's own address is unknown); only tries: medium, low where your router drops the range |
+| `unifi_wan` | The router's internet address went from CGNAT to a public one | high with port forwards or UPnP on, else medium |
+
+- The router's own address and "drops the range" come from `ids-unifi-sync` (`<unifi>/wan.json`, every 15
+  minutes): each WAN that is up, and the home subnets that an enabled block rule, for any device and port, stops
+  from reaching all of 100.64.0.0/10 in the External zone. Without UniFi, answered traffic to a 100.64.x.x address
+  is medium, since it may be the router itself.
+- Windows can send its proxy auto-detection lookup (`wpad.<tailnet>.ts.net`) to 100.100.100.100 out the wired
+  adapter instead of through Tailscale, every 10 minutes; ordinary Tailscale-name lookups stay in the tunnel.
+  Turning off "Automatically detect settings" (and WinHTTP's `DisableWpad`) stops it at the source.
+- A gateway rule blocking 100.64.0.0/10 going out to the internet is safe: Tailscale never needs that path, and
+  traffic to the router's own address stays inside the gateway.
+
 ## The learning model
 
 Each device gets an hourly profile of 11 numbers: upload, download, connections, internet destinations,

@@ -286,7 +286,10 @@ def collect(cursor, now, names, hits=None):
                      "gateway_claim": "A device claiming to be your router", "gateway_changed": "Your router's MAC changed",
                      "arp_spoof": "One device took over another's address", "arp_many_ips": "One device answering for many",
                      "rogue_dhcp": "Unknown DHCP server", "rogue_ra": "Unknown IPv6 router", "rogue_dhcp6": "Unknown DHCPv6 server",
-                     "lan_learned": "Learned part of your network"
+                     "lan_learned": "Learned part of your network",
+                     "tailscale_leak": "Tailscale traffic leaking out the home network",
+                     "isp_neighbor": "Traffic to another customer of your internet provider",
+                     "unifi_wan": "Your router's internet address changed"
                      }.get(kind, kind.replace("_", " ").capitalize())
             m = NOTICE_RE.match(detail) if kind == "notice" else None
             if m:  # "Zeek notice X from <device>: ..." reads as its own title + the rest

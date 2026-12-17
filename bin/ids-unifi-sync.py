@@ -13,13 +13,18 @@ Network application uses zone-based firewall policies; older versions may name t
 - rules: your own enabled block/reject firewall policies that name devices (MACs or single IPs) -> <unifi>/
   blocks.json. ids-analyze checks them against the capture: a device cut off from the internet keeps retrying,
   which Zeek's scan detector reads as a scan.
+- internet address: the router's own internet address(es), and the home subnets whose traffic to 100.64.0.0/10 (the
+  provider's shared CGNAT range) your own block rules drop -> <unifi>/wan.json. ids-analyze uses it to tell
+  traffic the router loops back from the provider's other customers. Leaving CGNAT for a public address is a
+  finding (kind "unifi_wan"; high when port forwards or UPnP are on: the internet reaches them now).
 
 Key: /etc/ids/unifi.env (UNIFI_URL=https://<gateway address>, UNIFI_API_KEY=...), ideally a View Only admin's key
 (UniFi Network: Settings -> Control Plane -> Integrations). Every API read shows up in UniFi's own audit log, hence
-15 minutes and few calls. Overrides for a run on another machine: UNIFI_ENV, IDS_NAMES_OUT, IDS_UNIFI_DIR,
+15 minutes and few calls (7, and 2 more when the router's
+internet address turns public). Overrides for a run on another machine: UNIFI_ENV, IDS_NAMES_OUT, IDS_UNIFI_DIR,
 --no-findings.
 """
-import argparse, json, os, ssl, sys, time, urllib.error, urllib.request
+import argparse, ipaddress, json, os, ssl, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
@@ -32,6 +37,8 @@ DIR = os.environ.get("IDS_UNIFI_DIR", SITE.path("unifi"))
 EVENTS = os.path.join(DIR, "events.jsonl")
 BLOCKS = os.path.join(DIR, "blocks.json")
 STATE = os.path.join(DIR, "state.json")
+WAN_OUT = os.path.join(DIR, "wan.json")
+CGNAT = ipaddress.ip_network("100.64.0.0/10")
 KEEP_DAYS = 14
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
@@ -80,14 +87,15 @@ def sync_names(base, key):
         e["name"] = c.get("name") or e["name"] or c.get("hostname") or ""
         e["ip"] = c.get("ip") or e["ip"]
         e["network"] = c.get("network") or ""
-    for d in call(base, key, S + "/stat/device").get("data", []):
+    devices = call(base, key, S + "/stat/device").get("data", [])
+    for d in devices:
         mac = (d.get("mac") or "").lower()
         out[mac] = {"name": d.get("name") or d.get("model") or "", "hostname": "", "ip": d.get("ip") or "",
                     "oui": "Ubiquiti", "network": "infrastructure", "unifi_device": True}
     if len(out) < 5:
         raise ValueError("UniFi returned almost no clients; names.json left as it was")
     write_json(NAMES_OUT, out)
-    return len(out)
+    return len(out), devices
 
 
 def sync_rules(base, key):
@@ -95,7 +103,8 @@ def sync_rules(base, key):
     V2 = "/proxy/network/v2/api/site/default"
     zones = {z.get("_id"): z for z in call(base, key, V2 + "/firewall/zone") or []}
     rules = []
-    for p in call(base, key, V2 + "/firewall-policies") or []:
+    policies = call(base, key, V2 + "/firewall-policies") or []
+    for p in policies:
         if not p.get("enabled") or p.get("predefined") or p.get("action") not in ("BLOCK", "REJECT"):
             continue
         s, d = p.get("source") or {}, p.get("destination") or {}
@@ -109,7 +118,130 @@ def sync_rules(base, key):
                       "dst_any": d.get("matching_target") == "ANY",
                       "always": (p.get("schedule") or {}).get("mode", "ALWAYS") == "ALWAYS"})
     write_json(BLOCKS, {"ts": time.time(), "rules": rules})
-    return len(rules)
+    return len(rules), policies, zones
+
+
+def wan_addresses(devices):
+    """The router's own internet addresses (each WAN port that is up), from UniFi's device list."""
+    out = []
+    for d in devices or []:
+        for k in ("wan1", "wan2"):
+            w = d.get(k)
+            if not isinstance(w, dict) or not w.get("ip") or w.get("up") is False:
+                continue
+            try:
+                ipaddress.ip_address(w["ip"])
+            except ValueError:
+                continue
+            if w["ip"] not in out:
+                out.append(w["ip"])
+    return out
+
+
+def _covers_shared(x):
+    try:
+        return ipaddress.ip_network(x, strict=False).supernet_of(CGNAT)
+    except (ValueError, TypeError):
+        return False
+
+
+def shared_blocks(policies, zones, nets):
+    """Home subnets whose traffic to the whole 100.64.0.0/10 range, out to the internet, your own enabled
+    block/reject rules drop (any device, any port, all the time). nets: {network id: subnet}."""
+    out = []
+    for p in policies or []:
+        if not p.get("enabled") or p.get("predefined") or p.get("action") not in ("BLOCK", "REJECT"):
+            continue
+        if (p.get("schedule") or {}).get("mode", "ALWAYS") != "ALWAYS" or (p.get("protocol") or "all") != "all":
+            continue
+        s, d = p.get("source") or {}, p.get("destination") or {}
+        dz = zones.get(d.get("zone_id")) or {}
+        if dz.get("zone_key") != "external" and dz.get("name") != "External":
+            continue
+        if d.get("matching_target") != "IP" or d.get("match_opposite_ips") or d.get("port_matching_type", "ANY") != "ANY":
+            continue
+        if not any(_covers_shared(x) for x in d.get("ips") or []) or s.get("matching_target", "ANY") != "ANY":
+            continue
+        for nid in (zones.get(s.get("zone_id")) or {}).get("network_ids") or []:
+            if nets.get(nid) and nets[nid] not in out:
+                out.append(nets[nid])
+    return sorted(out)
+
+
+def _public(ip):
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def wan_change(prev, addrs, snap):
+    """(severity or None, text) for a new router internet address. Leaving CGNAT for a public address is the one
+    that matters: from then on the internet can reach the router, and whatever it forwards."""
+    was, now_ = ", ".join(prev), ", ".join(addrs)
+    pub = [a for a in addrs if _public(a)]
+    if pub and not any(_public(a) for a in prev):
+        text = (f"Your router now has its own public internet address, {', '.join(pub)}. Until now it was behind your "
+                f"internet provider's shared address (CGNAT: {was}), which nothing on the internet can reach; now "
+                f"the internet can reach the router directly.")
+        if snap is None:
+            return "medium", text + " The IDS couldn't read the port forwards and UPnP this time: check them in UniFi."
+        fwd = [f for f in (snap.get("forwards") or {}).values() if f.get("enabled")]
+        upnp = bool(snap.get("upnp"))
+        if fwd:
+            text += (f" {len(fwd)} port forward{'s are' if len(fwd) != 1 else ' is'} on ("
+                     f"{', '.join(f.get('name') or f.get('dst_port') or '?' for f in fwd[:4])}): what "
+                     f"{'they lead' if len(fwd) != 1 else 'it leads'} to is reachable from the internet now.")
+        else:
+            text += " No port forwards are on."
+        text += " UPnP is on: programs at home can open more ports by themselves." if upnp else " UPnP is off."
+        text += " If you didn't ask your provider for a public address, ask them why it changed."
+        return ("high" if fwd or upnp else "medium"), text
+    if any(_public(a) for a in prev) and not pub:
+        return None, f"Your router is behind your internet provider's shared address (CGNAT) again: {now_} (was {was})."
+    return None, f"Your router's internet address changed from {was} to {now_}."
+
+
+def sync_wan(base, key, devices, policies, zones):
+    """The router's internet address(es) and the home subnets your rules stop from reaching 100.64.0.0/10 ->
+    wan.json. Returns findings: leaving CGNAT for a public address (port forwards and UPnP are read only then)."""
+    addrs = wan_addresses(devices)
+    try:
+        old = json.load(open(WAN_OUT))
+    except (OSError, ValueError):
+        old = {}
+    old = old if isinstance(old, dict) else {}
+    blocked = old.get("blocked_subnets") or []
+    if policies is not None and zones is not None:
+        nets = {}
+        for n in call(base, key, "/proxy/network/api/s/default/rest/networkconf").get("data", []):
+            try:  # only the id and the subnet are read (VPN networks carry keys in their other fields)
+                nets[n.get("_id")] = str(ipaddress.ip_network(n.get("ip_subnet") or "", strict=False))
+            except ValueError:
+                pass
+        blocked = shared_blocks(policies, zones, nets)
+    found = []
+    if not addrs:
+        return found
+    prev = old.get("addresses") or []
+    if prev and set(prev) != set(addrs):
+        snap = None
+        if any(_public(a) for a in addrs) and not any(_public(a) for a in prev):
+            S = "/proxy/network/api/s/default"
+            try:
+                fwd = call(base, key, S + "/rest/portforward").get("data", [])
+                usg = next((d for d in call(base, key, S + "/get/setting").get("data", []) if d.get("key") == "usg"), {})
+                snap = {"forwards": {str(i): {"name": f.get("name") or "", "dst_port": str(f.get("dst_port") or ""),
+                                              "enabled": bool(f.get("enabled", True))} for i, f in enumerate(fwd)},
+                        "upnp": bool(usg.get("upnp_enabled"))}
+            except (urllib.error.URLError, OSError, ValueError, AttributeError):
+                snap = None
+        sev, text = wan_change(prev, addrs, snap)
+        if sev:
+            found.append((sev, "unifi_wan", addrs[0], text, f"unifi_wan|{','.join(sorted(addrs))}", 24 * 30))
+    write_json(WAN_OUT, {"ts": time.time(), "addresses": addrs,
+                         "cgnat": all(ipaddress.ip_address(a) in CGNAT for a in addrs), "blocked_subnets": blocked})
+    return found
 
 
 def sync_events(base, key, st):
@@ -177,9 +309,11 @@ def main():
         print("off: no key in", ENV)
         return
     st["configured"] = True
-    msg = []
+    msg, found = [], []
+    devices, policies, zones = [], None, None
     try:
-        msg.append(f"{sync_names(base, key)} names")
+        n, devices = sync_names(base, key)
+        msg.append(f"{n} names")
         new = sync_events(base, key, st)
         msg.append(f"{len(new)} new UniFi block event(s)")
         st["error"] = None
@@ -187,14 +321,24 @@ def main():
         st["error"] = f"{type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '') or e}"
         new = []
     try:  # separate: a failure here leaves blocks.json to go stale (then nothing counts as blocked)
-        msg.append(f"{sync_rules(base, key)} device block rule(s)")
+        n, policies, zones = sync_rules(base, key)
+        msg.append(f"{n} device block rule(s)")
         st["rules_error"] = None
     except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError) as e:
         st["rules_error"] = f"{type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '') or e}"
+    try:  # separate too: names and rules don't depend on it
+        found = sync_wan(base, key, devices, policies, zones)
+        msg.append("internet address " + ("read" if devices else "unknown"))
+        st["wan_error"] = None
+    except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError, KeyError) as e:
+        st["wan_error"] = f"{type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '') or e}"
     st["last_run"] = time.time()
     write_json(STATE, st)
     threats = [e for e in new if e["event"] == "THREAT_BLOCKED"]
-    if threats and not a.no_findings:
+    if a.no_findings:
+        for f in found:
+            print("(finding, not recorded)", f[0], f[1], f[2], "|", f[3])
+    elif threats or found:
         import importlib.util
         spec = importlib.util.spec_from_file_location("ida", os.path.join(HERE, "ids-analyze.py"))
         ida = importlib.util.module_from_spec(spec)
@@ -204,6 +348,8 @@ def main():
             ida.finding(c, "low", "udm_blocked", e.get("dst") or e.get("src") or "",
                         f"The UniFi gateway blocked an intrusion attempt from {names.label(e['src'], e['src'])} to "
                         f"{names.label(e['dst'], e['dst'])}", key=f"udm|{e['id']}", dedupe_h=24 * 365)
+        for sev, kind, dev, text, k, dedupe in found:
+            ida.finding(c, sev, kind, dev, text, key=k, dedupe_h=dedupe)
         c.commit()
         c.close()
     print("; ".join(msg) + (f"; error: {st['error']}" if st.get("error") else ""))

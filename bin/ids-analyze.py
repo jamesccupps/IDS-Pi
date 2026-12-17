@@ -66,6 +66,7 @@ TAILSCALE_PORT = 41641  # WireGuard: Tailscale's direct links and its path probe
 # hash (hundreds of NXDOMAIN answers an hour, which would otherwise look like malware domain generation).
 LOOKUP_ZONES = ("hash.cymru.com", "asn.cymru.com")
 BLOCKS = SITE.path("unifi", "blocks.json")     # your UniFi block rules (ids-unifi-sync, every 15 minutes)
+WAN_FILE = SITE.path("unifi", "wan.json")      # the router's internet address + its 100.64/10 block (same)
 # A block the capture confirmed counts this long: a blocked device may be quiet overnight, and its first retries in
 # the morning set off a scan notice before the next hourly check. The rule itself must still exist (blocks.json,
 # every 15 minutes), and an hour with answered connections ends it at once (unifi_block_leak).
@@ -140,6 +141,118 @@ def is_public(ip):
         return ipaddress.ip_address(ip).is_global
     except ValueError:
         return False
+
+
+# The internet provider's shared range (RFC 6598, "CGNAT"; is_global is False for it, so the checks above skip it).
+# Tailscale numbers its devices from it too, but Tailscale's traffic travels inside its tunnel: on the mirror, a
+# 100.64.x.x address is the router's own internet address (traffic the router loops back) or the provider's
+# network, where its other customers are.
+SHARED = ipaddress.ip_network("100.64.0.0/10")
+TAILSCALE_DNS = "100.100.100.100"
+WAN_STALE_S = 2 * 86400
+
+
+def router_wan():
+    """The router's internet side, from ids-unifi-sync (every 15 minutes): its own addresses, the home subnets whose
+    traffic to the shared range it drops (your rule), and whether that file is there and fresh."""
+    try:
+        w = json.load(open(WAN_FILE))
+    except (OSError, ValueError):
+        w = None
+    if not isinstance(w, dict):
+        return {"addresses": set(), "blocked": [], "known": False}
+    blocked = []
+    for n in w.get("blocked_subnets") or []:
+        try:
+            blocked.append(ipaddress.ip_network(n, strict=False))
+        except ValueError:
+            pass
+    return {"addresses": set(w.get("addresses") or []), "blocked": blocked,
+            "known": now() - (w.get("ts") or 0) < WAN_STALE_S}
+
+
+def is_shared(ip, wan_addrs=()):
+    """In the provider's shared range, and not the router's own address."""
+    try:
+        return ipaddress.ip_address(ip) in SHARED and ip not in wan_addrs
+    except ValueError:
+        return False
+
+
+def _size(b):
+    return f"{b / 1e6:.1f} MB" if b >= 1e5 else f"{max(b, 0) / 1e3:.1f} KB"
+
+
+def isp_shared(c, shared, shared_dns, wan, label):
+    """Findings for traffic from home into the shared range (see SHARED), one device at a time:
+    - tailscale_leak: Tailscale's DNS address or one of your own Tailscale addresses reached through the home
+      network instead of the tunnel (Windows can send its proxy lookups for wpad.<tailnet>.ts.net to
+      100.100.100.100 out the wired card every 10 minutes; a phone whose Tailscale is off does the same). Nothing answered: medium, low where the router drops the range. Answered: high.
+    - isp_neighbor: anything else in the range, i.e. the provider's other customers. Answered: high (medium while
+      the router's own address is unknown). Only tries: medium, low where the router drops the range."""
+    if not shared:
+        return
+    mine = tailnet_addresses()
+    answered = lambda x: (x[5] or 0) > 0 or x[3] in ESTABLISHED
+    for dev, rows in shared.items():
+        o = rows[0][6]
+        try:
+            blocked = wan["known"] and any(ipaddress.ip_address(o) in n for n in wan["blocked"])
+        except ValueError:
+            blocked = False
+        ours = [x for x in rows if x[0] == TAILSCALE_DNS or x[0] in mine]
+        other = [x for x in rows if not (x[0] == TAILSCALE_DNS or x[0] in mine)]
+        if ours:
+            got = [x for x in ours if answered(x)]
+            dns = [x for x in ours if x[0] == TAILSCALE_DNS]
+            peers = sorted({mine[x[0]] for x in ours if x[0] in mine})
+            asked = shared_dns.get(o) or collections.Counter()
+            parts = []
+            if dns:
+                top = [q for q, _ in asked.most_common(4)]
+                parts.append(f"{len(dns)} lookup{'s' if len(dns) != 1 else ''} to {TAILSCALE_DNS}, Tailscale's DNS "
+                             f"address" + (f" (for {', '.join(top)}{' and others' if len(asked) > 4 else ''})"
+                                           if top else ""))
+            if peers:
+                n = len(ours) - len(dns)
+                parts.append(f"{n} connection{'s' if n != 1 else ''} to {', '.join(peers[:3])} at "
+                             f"{'its' if len(peers) == 1 else 'their'} Tailscale address")
+            sev = "high" if got else "low" if blocked else "medium"
+            text = (f"{label(dev)} sent {' and '.join(parts)} through the home network instead of through Tailscale. "
+                    f"Outside the tunnel, 100.64.x.x addresses belong to your internet provider's shared range "
+                    f"(CGNAT), where its other customers are")
+            if got:
+                text += (f", and {len(got)} got an answer: something in your provider's network replied in "
+                         f"Tailscale's place. Check this device's Tailscale and what it was told")
+            elif blocked:
+                text += (". Your router drops that range, so nothing left the house. Tailscale on this device needs "
+                         "a look: off, or the system sending some lookups out the wrong network")
+            else:
+                text += (". Nothing answered, but they left the house. A router rule blocking 100.64.0.0/10 to the "
+                         "internet stops that; Tailscale on this device needs a look too")
+            finding(c, sev, "tailscale_leak", dev, text, key=f"tailscale_leak|{dev}|{sev}",
+                    dedupe_h=24 * 7 if sev == "low" else 24)
+        if other:
+            got = [x for x in other if answered(x)]
+            dests = sorted({x[0] for x in other})
+            ports = sorted({x[1] for x in other if x[1] is not None})
+            where = (f"{', '.join(dests[:3])}{' and others' if len(dests) > 3 else ''} in your internet provider's "
+                     f"shared range (100.64.0.0/10, CGNAT), port{'s' if len(ports) != 1 else ''} "
+                     f"{', '.join(map(str, ports[:5]))}")
+            if got:
+                sev = "high" if wan["known"] else "medium"
+                text = (f"{label(dev)} exchanged traffic with {where}: {len(got)} connection{'s' if len(got) != 1 else ''} "
+                        f"answered, {_size(sum(x[4] for x in got))} sent. That range holds the provider's other customers")
+                text += (", and this isn't your router's own internet address or one of your Tailscale devices"
+                         if wan["known"] else ". The IDS can't tell whether it's your router's own internet address "
+                         "(no UniFi key, or ids-unifi-sync hasn't run lately) or someone else")
+            else:
+                sev = "low" if blocked else "medium"
+                text = (f"{label(dev)} tried to reach {where}; nothing answered{', and your router drops that range' if blocked else ''}. "
+                        f"That range holds the provider's other customers")
+            finding(c, sev, "isp_neighbor", dev, text, key=f"isp_neighbor|{dev}|{sev}",
+                    dedupe_h=24 * 7 if sev == "low" else 24)
+
 
 
 TWO_PART = {"co", "com", "net", "org", "gov", "ac", "edu", "ne", "or"}
@@ -1534,6 +1647,8 @@ def analyze_hour(c, names, hour, files, geo):
     dnsq, nxc = collections.Counter(), collections.Counter()  # per client IP, for the learning model
     svc_dns = collections.Counter()  # (client IP, name) for lookups of watched services
     made_up = collections.defaultdict(lambda: [set(), set()])  # client IP -> [made-up-looking domains, those NXDOMAIN]
+    wan = router_wan()
+    shared_dns = collections.defaultdict(collections.Counter)  # client IP -> names it asked of a shared-range server
     for r in hour_logs(files, "dns"):
         q = (r.get("query") or "").lower()
         o = r.get("id.orig_h")
@@ -1558,6 +1673,8 @@ def analyze_hour(c, names, hour, files, geo):
             long_q[(o, reg_domain(q))] += 1
         if is_internal(o or "") and is_public(r.get("id.resp_h", "")):
             ext_dns[(o, r["id.resp_h"])] += 1
+        if q and is_internal(o or "") and is_shared(r.get("id.resp_h") or "", wan["addresses"]):
+            shared_dns[o][q] += 1
 
     relays = tailscale_relays()
     t_hour = now()
@@ -1582,6 +1699,7 @@ def analyze_hour(c, names, hour, files, geo):
     dev_ja4 = {}        # (device, ja4) -> a host it was used for
     dev_hosts = set()   # (device, ip, registered domain) actually connected to (TLS / HTTP)
     ip_macs = collections.defaultdict(set)  # internal IPv4 -> the device MACs that sent from it this hour
+    shared = collections.defaultdict(list)  # device -> [(dest, port, proto, state, out, in, client IP)] in 100.64/10
     first_ts = min((r["ts"] for r in conns), default=None)
 
     for r in conns:
@@ -1610,7 +1728,7 @@ def analyze_hour(c, names, hour, files, geo):
         # when Zeek saw it start with the outside's SYN: a connection it joined mid-stream (after a restart, history
         # starting with A or D) or turned around ("^") has no known direction, and answers from call-relay ports are
         # replies.
-        if not o_int and r_int and r.get("proto") == "tcp" and state in ESTABLISHED:
+        if not o_int and r_int and r.get("proto") == "tcp" and state in ESTABLISHED and o not in wan["addresses"]:
             hist = r.get("history") or ""
             if hist.startswith("S") and "^" not in hist and r.get("id.orig_p") not in RELAY_PORTS:
                 e = inbound[(o, resp)]
@@ -1628,6 +1746,9 @@ def analyze_hour(c, names, hour, files, geo):
                     (src_net in SITE.iot and dst_net in TRUSTED)
                     or (src_net in SITE.guest and dst_net != src_net)):
                 into_lan[(dev, o, resp, r["id.resp_p"])] += 1
+            continue
+        if is_shared(resp, wan["addresses"]):
+            shared[dev].append((resp, r.get("id.resp_p"), r.get("proto"), state, ob, rb, o))
             continue
         if not is_public(resp):
             continue
@@ -1688,6 +1809,9 @@ def analyze_hour(c, names, hour, files, geo):
         b = dev_bytes[dev]
         b[0] += ob
         b[1] += rb
+        if is_shared(resp, wan["addresses"]):
+            shared[dev].append((resp, r.get("id.resp_p"), r.get("proto"), "open", ob, rb, o))
+            continue
         if not is_public(resp):
             continue
         host = uid_host.get(r["uid"]) or long_hosts.get(r["uid"]) or ip_name.get((o, resp))
@@ -1868,6 +1992,7 @@ def analyze_hour(c, names, hour, files, geo):
                     f"{names.label(o, o)} looked up {len(gs)} domains with made-up-looking names in an hour "
                     f"({len(nxs)} of them don't exist), e.g. {', '.join(sorted(gs)[:5])}. Malware that finds its "
                     f"server by trying names a formula makes up (a DGA) does this", key=f"dns_dga|{o}")
+    isp_shared(c, shared, shared_dns, wan, label)
     for (o, dom), n in long_q.items():
         if n >= LONG_LABEL_COUNT:
             finding(c, "medium", "dns_tunnel", o, f"{names.label(o, o)} sent {n} DNS queries with long encoded-looking "
@@ -1931,6 +2056,34 @@ def analyze_hour(c, names, hour, files, geo):
 
 # ---------------------------------------------------------------- daily
 
+_NETMAP = None
+
+
+def netmap():
+    """This sensor's Tailscale netmap, asked once per run (only with Tailscale on in site.json)."""
+    global _NETMAP
+    if _NETMAP is None:
+        _NETMAP = {}
+        if SITE.on("tailscale"):
+            try:
+                _NETMAP = json.loads(subprocess.run(["tailscale", "debug", "netmap"], capture_output=True, text=True,
+                                                    timeout=30).stdout or "{}")
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return _NETMAP
+
+
+def tailnet_addresses():
+    """{Tailscale address: device name} for this sensor and every device on your tailnet (IPv4 and IPv6)."""
+    j = netmap()
+    out = {}
+    for p in [j.get("SelfNode") or {}] + list(j.get("Peers") or []):
+        name = (p.get("ComputedName") or p.get("Name") or "?").split(".")[0]
+        for a in p.get("Addresses") or []:
+            out[a.split("/")[0]] = name
+    return out
+
+
 def tailnet_endpoints():
     """{public IP: {device names}} for every address your own Tailscale devices advertise (this sensor's netmap).
     Tailscale tries each of a peer's advertised addresses about once a minute looking for a better path, so a
@@ -1939,10 +2092,8 @@ def tailnet_endpoints():
     Tailscale device measures every few minutes. Only with Tailscale on in site.json (the sensor must be logged in)."""
     if not SITE.on("tailscale"):
         return {}, {}
-    try:
-        j = json.loads(subprocess.run(["tailscale", "debug", "netmap"], capture_output=True, text=True,
-                                      timeout=30).stdout or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    j = netmap()
+    if not j:
         return {}, {}
     eps = collections.defaultdict(set)
     for p in j.get("Peers") or []:
@@ -1963,13 +2114,16 @@ TAILNET_CACHE = os.path.join(STATE, "tailnet.json")
 
 def write_tailnet_cache():
     """The Tailscale addresses for the console (it runs as idsweb and can't ask tailscaled): Explain's lookup_ip
-    says when an address is one of your Tailscale devices or a Tailscale relay. Every hourly run."""
+    says when an address is one of your Tailscale devices or a Tailscale relay. Every hourly run. Also each
+    device's own Tailscale address."""
     eps, relays = tailnet_endpoints()
-    if not eps and not relays:
+    addrs = tailnet_addresses()
+    if not eps and not relays and not addrs:
         return
     tmp = TAILNET_CACHE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"ts": now(), "endpoints": {ip: sorted(n) for ip, n in eps.items()}, "relays": relays}, f)
+        json.dump({"ts": now(), "endpoints": {ip: sorted(n) for ip, n in eps.items()}, "relays": relays,
+                   "addresses": addrs}, f)
     os.chmod(tmp, 0o644)
     os.replace(tmp, TAILNET_CACHE)
 

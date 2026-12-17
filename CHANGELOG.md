@@ -17,6 +17,17 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   malware that generates its server's name looks up. High when 5+ of them don't exist. Scored by how English a
   name's letter pairs are (NetSentinel's scorer), which catches random names far shorter than the old
   150-failed-lookups check (still there) needed.
+- **Your provider's shared range (CGNAT, 100.64.0.0/10).** Python counts it as neither private nor internet, so
+  the upload, new-place and check-in checks skipped it. Tailscale numbers its devices from the same range, but
+  its traffic travels inside the tunnel, so on the mirror a 100.64.x.x address is your router's own internet
+  address or your provider's network, where its other customers are. Now: lookups to Tailscale's DNS address
+  (100.100.100.100) or connections to your own Tailscale addresses that go out the home network instead of the
+  tunnel (`tailscale_leak`; Windows can do this with its proxy lookups), and traffic with the provider's other
+  customers (`isp_neighbor`). High when something answered; low where your router drops the range.
+- **The router's internet address** (with UniFi on): `ids-unifi-sync` writes it to `wan.json` with the home
+  subnets your block rules stop from reaching 100.64.0.0/10, so traffic the router loops back to itself is told
+  apart, and a TCP connection from it isn't "from the internet". Leaving CGNAT for a public address is a finding
+  (`unifi_wan`; high when port forwards or UPnP are on, since the internet can reach them now).
 
 ### Fixed
 - **A big upload that wasn't.** A connection open for days (Tailscale, a VPN) put its whole lifetime's bytes
@@ -31,7 +42,9 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 ### Updating
 `sudo ids-pi update` installs it and restarts Zeek, which then writes `lan.log`. For its first day the new
 check learns your network's DHCP servers, IPv6 routers and Wi-Fi extenders (the console lists them as notes);
-after that, a new one is reported.
+after that, a new one is reported. If your internet comes through CGNAT, a gateway rule that blocks 100.64.0.0/10
+going out to the internet (any device, any port) turns the shared-range findings into low notes: see
+[design](docs/design.md#your-providers-shared-range-cgnat).
 
 ## [0.9.3] — 2026-12-16
 
