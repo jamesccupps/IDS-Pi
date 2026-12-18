@@ -4,6 +4,22 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+### Added
+- **Connection health** for "the video keeps stopping": a device page's new tab, and `sudo ids-pi health DEVICE
+  [--at HH:MM]` on the Pi. A device's downloads every 5 minutes for any time in the last 14 days (how many, cut off
+  by which side, server resends, speed against its own usual) beside its Wi-Fi, with the bad stretches in words.
+  A bad Wi-Fi link shows as servers resending together with a high Wi-Fi resent share; with clean Wi-Fi the trouble
+  is further out. See [design](docs/design.md#connection-health).
+- **A Wi-Fi record** (with UniFi on): `ids-unifi-sync --wifi` every 5 minutes (`ids-wifi.timer`, 2 API reads)
+  stores every wireless client's access point, signal, link rates and UniFi's retry and byte counters, and each
+  radio's channel use, for 14 days (`<unifi>/wifi.db`); the 15-minute run adds Wi-Fi connects, disconnects and
+  moves from UniFi's system log (the first run copies the 14 days UniFi still has).
+- The demo has a tablet whose video kept stopping on a far access point.
+
+### Updating
+- `sudo ids-pi update` installs and starts `ids-wifi.timer` when UniFi is on. The Wi-Fi side of the report starts
+  from then; the connection side works back 14 days at once.
+
 ## [0.9.4] — 2026-12-17
 
 ### Added

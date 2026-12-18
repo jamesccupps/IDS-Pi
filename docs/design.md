@@ -209,6 +209,29 @@ devices announce, which is what the old web servers and UPnP stacks inside camer
 reason to check, not proof: a banner can hide its version, and distributions patch old version numbers in place
 (the finding says which).
 
+## Connection health
+
+For "the video keeps stopping", afterwards. Two records side by side, per 5 minutes:
+
+- **The connections** (the console's own 14 days of Zeek's `conn.log`): a connection that brought 1 MB or more
+  is a download. It counts as cut off only when a reset came before either side closed it: many video servers
+  answer a device's close with a reset (history `...Fr`), which is tidying up, not a failure; a real cut-off looks
+  like `ShADadtR`. Server resends come from Zeek's history letters (`t`; Zeek repeats a letter at 10, 100 and 1000
+  times, so k letters mean at least 10^(k-1)).
+- **The Wi-Fi record** (with UniFi on): `ids-unifi-sync --wifi` (`ids-wifi.timer`, 20 s past every 5-minute mark)
+  stores every wireless client's access point, band, channel, signal, link rates and UniFi's retry, send and byte
+  counters in `<unifi>/wifi.db` (14 days), plus each radio's channel use; the 15-minute run adds connects,
+  disconnects and moves from the system log. The difference of two samples' counters is the share of the access
+  point's sends to the device that had to be resent. UniFi keeps none of this per device itself.
+
+A 5-minute stretch is flagged **downloads struggling** when 3+ downloads were cut off, or when the servers resent
+20+ times and 200+ times per GB in a stretch that brought 50 MB or more (clean links stay under 50 per GB; video
+that kept stopping ran 700 to 12,000). **Wi-Fi** is flagged at 15%+ resent, counted only when the access point sent
+the device at least 1 MB in those 5 minutes (an idle device's few sends can show 40% on a fine link), or at -75 dBm
+or weaker. The device's speed is all its downloads' bytes over their seconds, leaving out connections held open
+(under 100 kbit/s) and ones under 2 s; "much slower than usual" is under half of the same measure over the 14
+days before. No fixed speed: video players differ, so a device is only compared with itself.
+
 ## Blocking through UniFi
 
 Optional (`UNIFI_BLOCKING=yes`). The console runs as its own unprivileged user and never holds the UniFi key, so it

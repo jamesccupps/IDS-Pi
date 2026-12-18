@@ -183,6 +183,21 @@ def populate(app):
         t = now - 6 * 3600 + i * 60
         conns.append((_uid(rng), t, "192.168.60.10", 40000 + i, f"203.0.113.{100 + i % 50}", 443, "tcp", None, 3.0,
                       0, 0, "S0", "S", 3, 0, None, "02:00:00:00:28:10", ROUTER_MAC, None, 1, 0, None, "US"))
+    # the tablet's video that kept stopping (the Connection health tab): two clean downloads the day before, then
+    # half an hour of short ones, each reset partway while the servers resend, on the far access point
+    global _TROUBLE
+    _TROUBLE = int((now - 140 * 60) // 300 * 300)
+    tab_mac, tab_ip = "02:00:00:00:01:31", "192.168.1.31"
+    for k, t in enumerate((now - 26 * 3600, now - 25 * 3600)):
+        conns.append((_uid(rng), t, tab_ip, 52000 + k, "203.0.113.12", 443, "tcp", "ssl", 600, 90_000, 900_000_000,
+                      "SF", "ShADadtFf", 30_000, 650_000, None, tab_mac, ROUTER_MAC, None, 1, 0,
+                      "rr5---sn-example.googlevideo.com", "US"))
+    for i in range(6):
+        for j in range(3):
+            t = _TROUBLE + i * 300 + 20 + j * 90
+            conns.append((_uid(rng), t, tab_ip, 53000 + i * 3 + j, "203.0.113.13", 443, "tcp", "ssl", 30, 20_000,
+                          15_000_000, ("RSTO", "RSTR")[j % 2], ("ShADadttTR", "ShADadttTr")[j % 2], 900, 11_000,
+                          None, tab_mac, ROUTER_MAC, None, 1, 0, "rr2---sn-example.googlevideo.com", "US"))
     # lookups of names that don't exist, from the vacuum
     for i in range(60):
         dns.append((now - rng.uniform(0, 20 * 3600), _uid(rng), "192.168.60.14", "192.168.1.1",
@@ -365,6 +380,7 @@ def write_files(app):
         json.dump({"ts": now - 400, "rules": [{"name": "TV: no internet", "action": "BLOCK", "macs": [DEVICES[6][0]],
                                                "ips": [], "dst_zone": "External", "dst_key": "external",
                                                "dst_any": True, "always": True}]}, f)
+    write_wifi(now)
     with open(site.path("analyze", "blocked.json"), "w") as f:
         json.dump({DEVICES[6][0]: {"ip": DEVICES[6][1], "rule": "TV: no internet", "tries": 300, "answered": 0,
                                    "servers": 50, "hour": "demo", "ts": now - 3600}}, f)
@@ -386,6 +402,51 @@ def write_files(app):
             json.dump(meta, f, indent=1)
     with open(site.path("evidence_state", "state.json"), "w") as f:
         json.dump({"last_run": now - 120, "pending": [], "cap_bytes": 20e9, "keep_days": 90, "error": None}, f)
+
+
+_TROUBLE = 0  # when the tablet's bad half hour starts (populate sets it)
+
+
+def write_wifi(now):
+    """The Wi-Fi record (ids-unifi-sync --wifi) for three wireless devices over two days: a sample 20 s past every
+    5-minute mark. The tablet moves to the far access point, has the bad half hour there (the access point resends
+    35-42% of what it sends it) and moves back."""
+    rng = random.Random(11)
+    w = _sync().wifi_db()
+    near, far = ("Hall AP", "na", 36), ("Office AP", "na", 149)
+    devs = {"02:00:00:00:01:21": [far, -55, 0.02], "02:00:00:00:01:30": [near, -60, 0.02],
+            "02:00:00:00:01:31": [near, -62, 0.03]}
+    ctr = {m: [0, 0, 0, now - 3 * 86400] for m in devs}  # attempts, retries, tx_bytes, association time
+    moves = {_TROUBLE - 1800: (far, -71, -63), _TROUBLE + 2400: (near, -61, -72)}
+    samples, radios, events = [], [], []
+    t = (now - 48 * 3600) // 300 * 300 + 20
+    while t < now:
+        for mt, (ap, sig, prev) in moves.items():
+            if t - 300 < mt <= t:
+                d = devs["02:00:00:00:01:31"]
+                events.append((f"demo-move-{mt}", mt, "02:00:00:00:01:31", "moved", ap[0], d[0][0], ap[1],
+                               str(ap[2]), sig, prev, json.dumps({"name": "Tablet"})))
+                d[0], d[1] = ap, sig
+                ctr["02:00:00:00:01:31"][3] = mt
+        for mac, (ap, sig, share) in devs.items():
+            c = ctr[mac]
+            bad = mac == "02:00:00:00:01:31" and _TROUBLE + 300 < t <= _TROUBLE + 6 * 300 + 300
+            sends = rng.randint(30_000, 45_000) if bad else rng.randint(300, 3_000)
+            got = rng.randint(30_000_000, 60_000_000) if bad else rng.randint(40_000, 900_000)
+            c[0] += sends
+            c[1] += int(sends * (rng.uniform(0.35, 0.42) if bad else rng.uniform(0, share)))
+            c[2] += got
+            s = sig + rng.randint(-2, 2)
+            samples.append((t, mac, None, ap[0], ap[1], ap[2], s, -95, 144_000 if s > -65 else 29_000,
+                            173_000 if s > -65 else 24_000, c[1], c[0], None, 98, c[2], c[2] // 40, c[3]))
+        for ap, busy, mine, n in ((near, 9, 4, 2), (far, 21, 6, 2)):
+            radios.append((t, ap[0], ap[1], ap[2], busy + rng.randint(-2, 2), mine, n, None))
+        t += 300
+    with w:
+        w.executemany("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", samples)
+        w.executemany("INSERT OR REPLACE INTO radios VALUES(?,?,?,?,?,?,?,?)", radios)
+        w.executemany("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)", events)
+    w.close()
 
 
 def write_pcap(path, src, dst, port, t):
@@ -429,6 +490,14 @@ REPORT = """# ids-pi daily report (demo)
 | NAS (192.168.1.40) | 1912 MB | 40 MB | 812 |
 | Living room TV (192.168.60.10) | 22 MB | 3105 MB | 1290 |
 """
+
+
+def _sync():
+    path = os.path.join(HERE, "..", "bin", "ids-unifi-sync.py")
+    spec = importlib.util.spec_from_file_location("ids_unifi_sync_demo", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # reads $IDS_SITE: its wifi.db is the demo folder's
+    return mod
 
 
 def _analyzer():

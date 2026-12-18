@@ -39,7 +39,7 @@ def configure(site):
     global SITE, ZEEK_CUR, ZEEK_LOGS, EVE, DATA, DB_PATH, CONF, NAMES, ANALYZE_DB, REPORTS, INTEL_FILE, GEO_DB
     global PCAP_RING, PCAP_ALERTS, EVIDENCE_DIR, EVIDENCE_STATE, PCAP_BUDGET, CERT, KEY, IFACE, SERVICES, TIMERS
     global NETS, SENSOR_IPS, GATEWAY_IPS, RULES_FILE, NOTIFY_STATE, UNIFI_EVENTS, UNIFI_STATE, UNIFI_BLOCKS
-    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE, RESPOND_DIR, RESPOND_REQ, RESPOND_STATE
+    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE, RESPOND_DIR, RESPOND_REQ, RESPOND_STATE, WIFI_DB
     SITE = site
     ZEEK_LOGS = site.path("zeek_logs")
     ZEEK_CUR = os.path.join(ZEEK_LOGS, "current")
@@ -71,6 +71,7 @@ def configure(site):
     UNIFI_EVENTS = site.path("unifi", "events.jsonl")
     UNIFI_STATE = site.path("unifi", "state.json")
     UNIFI_BLOCKS = site.path("unifi", "blocks.json")     # your device block rules (ids-unifi-sync)
+    WIFI_DB = site.path("unifi", "wifi.db")              # the Wi-Fi record (ids-unifi-sync --wifi)
     BLOCKED_STATE = site.path("analyze", "blocked.json")  # blocks the capture confirmed (ids-analyze, hourly)
     BACKUP_STATE = site.path("analyze", "backup.json")
     LOCAL_TOKEN_FILE = site.path("etc", "local-api-token")
@@ -1923,6 +1924,448 @@ def q_behaviour(c, p):
         a.close()
 
 
+# ------------------------------------------------------------------ connection health
+# "The video keeps stopping" is hard to trace afterwards: the Wi-Fi, or further out? A device's connections show how
+# its downloads went (on a good night a few long video downloads of gigabytes each; on a bad one dozens of short
+# ones, cut off, with the servers resending data), and the Wi-Fi record (ids-unifi-sync --wifi, with UniFi on) shows
+# the access point's link to it: which access point, the signal, and how much of what it sent the device it had to
+# send again. This report puts the two side by side for any device and any time in the last 14 days: the device
+# page's "Connection health" tab, and `sudo ids-pi health <device>` on the sensor.
+
+HEALTH_STEP = 300               # 5-minute rows, like the Wi-Fi samples
+BIG_DOWNLOAD = 1_000_000        # a connection that brought at least this much is a download (video, an update)
+RESET_BY_DEVICE = {"RSTO"}      # (RSTOS0 and RSTRH never had a whole handshake: no download to cut off)
+RESET_BY_SERVER = {"RSTR"}
+NO_ANSWER = {"S0", "SH", "SHR"}
+RESTART_MIN = 3                 # this many downloads cut off in 5 minutes, or ...
+RESTART_RESENT = 20             # ... the servers resending at least this many times while it downloaded ...
+RESENT_PER_GB = 200             # ... and this many per GB it got: clean links stay under 50, video that kept
+                                # stopping ran 700-12,000. (No fixed speed test: 5-8 Mbit/s per video download is
+                                # normal for some players, and "much slower than usual" compares a device with itself.)
+STRUGGLE_MIN_DOWN = 50e6        # ... in a stretch that brought at least this much (not a few app syncs on waking)
+WIFI_RESENT_PCT = 15            # an access point resending this share of its sends to a device: a bad link ...
+WIFI_BUSY_BYTES = 1_000_000     # ... when it sent the device at least this much in those 5 minutes. An idle device's
+                                # few sends say nothing: an idle streaming stick (~16 KB per 5 minutes) can show
+                                # 15-40% resent on a link that is fine.
+WIFI_WEAK_DBM = -75
+BANDS = {"ng": "2.4 GHz", "na": "5 GHz", "6e": "6 GHz"}
+HELD_OPEN_BPS = 100e3           # a "download" averaging less than this was a connection held open, not downloading
+
+
+def resends(history, letter):
+    """Zeek writes a repeated event's letter again at 10, 100 and 1000 times: k letters mean at least 10**(k-1)."""
+    k = (history or "").count(letter)
+    return 10 ** (k - 1) if k else 0
+
+
+def cut_off_by(state, history):
+    """Who cut a connection off: "device", "server" or None. Only a reset before either side closed it counts. A
+    reset after a close is ordinary tidying up: many video servers answer a device's close with a reset (Zeek history
+    ...Fr), which would otherwise read as "cut off by the server". A real cut-off looks like ShADadtR: the device
+    gives up on a download partway. Upper-case letters are the device's (the originator's), lower-case the
+    server's; F is a close, R a reset."""
+    who = "device" if state in RESET_BY_DEVICE else "server" if state in RESET_BY_SERVER else None
+    if who:
+        h = history or ""
+        reset = h.find("R" if who == "device" else "r")
+        closed = [i for i in (h.find("F"), h.find("f")) if i >= 0]
+        if closed and (reset < 0 or min(closed) < reset):
+            return None
+    return who
+
+
+def download_speed(conns):
+    """A device's download speed from (bytes, seconds) of its downloads: all their bytes over all their seconds,
+    leaving out connections held open (under HELD_OPEN_BPS) and those under 2 seconds. With them, one web connection
+    held open an hour with 1 MB pulls a device's 6-8 Mbit/s down to under 1 and calls it much slower than usual. Two
+    other measures were tried on real good and bad nights: the middle download misreads video players that keep
+    paced connections open, and weighting by size lets big game downloads set the usual too high."""
+    kept = [(down, secs) for down, secs in conns if down and secs and secs >= 2 and 8 * down / secs >= HELD_OPEN_BPS]
+    secs = sum(s for _, s in kept)
+    return 8 * sum(d for d, _ in kept) / secs if secs else None
+
+
+def _multicast(ip):
+    return (ip or "").startswith(("224.", "239.", "255.", "ff"))
+
+
+def wifi_record(mac, since, until):
+    """The device's Wi-Fi samples and events between two times, the last event before them (where and when it joined)
+    and when the record starts. Each sample gets the share of the access point's sends that were resent since the
+    sample before (the counters restart when the device reconnects) and what the access point sent it since then."""
+    out = {"samples": [], "events": [], "before": None, "first": None}
+    if not os.path.exists(WIFI_DB):
+        return out
+    try:
+        w = db_connect(WIFI_DB, ro=True)
+    except sqlite3.Error:
+        return out
+    try:
+        samples = [dict(r) for r in w.execute("SELECT * FROM samples WHERE mac=? AND t BETWEEN ? AND ? ORDER BY t",
+                                              (mac, since - 2 * HEALTH_STEP, until))]
+        radios = {}
+        for r in w.execute("SELECT * FROM radios WHERE t BETWEEN ? AND ?", (since - 2 * HEALTH_STEP, until)):
+            radios[(r["t"], r["ap"], r["band"])] = dict(r)
+        out["events"] = [dict(r) for r in w.execute("SELECT * FROM events WHERE mac=? AND t BETWEEN ? AND ? ORDER BY t",
+                                                    (mac, since, until))]
+        b = w.execute("SELECT * FROM events WHERE mac=? AND t < ? AND kind != 'disconnected' ORDER BY t DESC LIMIT 1",
+                      (mac, since)).fetchone()
+        out["before"] = dict(b) if b else None
+        out["first"] = (w.execute("SELECT MIN(t) FROM samples").fetchone() or [None])[0]
+    except sqlite3.Error:
+        return out
+    finally:
+        w.close()
+    prev = None
+    for s in samples:
+        s["resent_pct"] = s["down_bps"] = s["down_bytes"] = None
+        if prev and s["assoc"] == prev["assoc"] and s["ap"] == prev["ap"]:
+            sends = (s["attempts"] or 0) - (prev["attempts"] or 0)
+            again = (s["retries"] or 0) - (prev["retries"] or 0)
+            if sends >= 50 and again >= 0:
+                s["resent_pct"] = round(100 * again / sends, 1)
+            if (s["tx_bytes"] or 0) >= (prev["tx_bytes"] or 0):
+                s["down_bytes"] = (s["tx_bytes"] or 0) - (prev["tx_bytes"] or 0)
+            dt_ = s["t"] - prev["t"]
+            if 0 < dt_ <= 3 * HEALTH_STEP and s["down_bytes"] is not None:
+                s["down_bps"] = 8 * s["down_bytes"] / dt_
+        # the share counts only when the access point sent it enough to judge (unknown, after a counter restart: counts)
+        s["resent_bad"] = (s["resent_pct"] or 0) >= WIFI_RESENT_PCT and (
+            s["down_bytes"] is None or s["down_bytes"] >= WIFI_BUSY_BYTES)
+        r = radios.get((s["t"], s["ap"], s["band"]))
+        s["busy"], s["busy_other"], s["clients"] = (r["busy"], (r["busy"] or 0) - (r["busy_self"] or 0),
+                                                    r["clients"]) if r else (None, None, None)
+        prev = s
+    out["samples"] = [s for s in samples if s["t"] >= since - HEALTH_STEP]
+    for e in out["events"] + ([out["before"]] if out["before"] else []):
+        try:
+            e["detail"] = json.loads(e.get("detail") or "{}")
+        except ValueError:
+            e["detail"] = {}
+    return out
+
+
+def _median(v):
+    v = sorted(v)
+    return (v[len(v) // 2] + v[(len(v) - 1) // 2]) / 2 if v else None
+
+
+def _hm(t):
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def _when(t):
+    return time.strftime("%b %d %H:%M", time.localtime(t))
+
+
+def wifi_words(s):
+    """One sample in words: 'Hall AP, 5 GHz ch 149, -68 dBm, 29 Mbit/s to it, 13 back, 41% resent'. A share from the
+    few sends to an idle device says how little it was ('42% resent of just 19.5 KB'), and a sample with no access
+    point reads 'not on Wi-Fi' (UniFi still lists a client for a moment after it leaves)."""
+    if not s:
+        return ""
+    if not s.get("ap"):
+        return "not on Wi-Fi"
+    parts = [s.get("ap") or "?", f"{BANDS.get(s.get('band'), s.get('band') or '')} ch {s.get('channel')}".strip(),
+             f"{s.get('signal')} dBm"]
+    if s.get("tx_rate"):
+        parts.append(f"{s['tx_rate'] / 1000:.0f} Mbit/s to it, {(s.get('rx_rate') or 0) / 1000:.0f} back")
+    if s.get("resent_pct") is not None:
+        little = s.get("down_bytes") is not None and s["down_bytes"] < WIFI_BUSY_BYTES
+        parts.append(f"{s['resent_pct']:.0f}% resent" + (f" of just {fmt_bytes(s['down_bytes'])}" if little else ""))
+    return ", ".join(parts)
+
+
+def _wifi_worse(s):
+    """Sorts Wi-Fi samples worst last: the higher resent share that counts, then the weaker signal."""
+    return ((s.get("resent_pct") or 0) if s.get("resent_bad") else 0, -(s.get("signal") or 0))
+
+
+def event_words(e):
+    who = e.get("ap") or "?"
+    sig = f" at {e['signal']} dBm" if e.get("signal") is not None else ""
+    if e["kind"] == "moved":
+        return f"moved from {e.get('ap_from') or '?'} to {who}{sig}"
+    if e["kind"] == "connected":
+        return f"connected to {who}{sig}"
+    d = e.get("detail") or {}
+    return f"disconnected from {who}{sig}" + (f" after {d['connected_for']}" if (d.get("connected_for") or "").strip()
+                                              else "")
+
+
+def conn_health(c, mac, since, until):
+    """Connection health of one device: its internet connections per 5 minutes beside its Wi-Fi record, DNS failures
+    and the UniFi gateway's blocks, with the stretches that look wrong put in words."""
+    mac = (mac or "").lower()
+    ips = [r[0] for r in c.execute("SELECT DISTINCT orig_h FROM conn WHERE orig_mac=? AND ts BETWEEN ? AND ?",
+                                   (mac, since - 3600, until)) if r[0] and r[0] not in ("0.0.0.0", "::")]
+    rows = {}
+
+    def row(t):
+        k = int(t // HEALTH_STEP * HEALTH_STEP)
+        if k not in rows:
+            rows[k] = {"t": k, "down": 0, "up": 0, "conns": 0, "big": 0, "reset_dev": 0, "reset_srv": 0,
+                       "resent_srv": 0, "resent_dev": 0, "no_answer": 0, "rates": [], "hosts": collections.Counter(),
+                       "dns_fail": 0, "dns_nx": 0, "flags": []}
+        return rows[k]
+
+    servers, downloads = {}, []
+    for r in c.execute("""SELECT ts, duration, orig_bytes, resp_bytes, state, history, proto, host, resp_h FROM conn
+                          WHERE orig_mac=? AND ts >= ? AND ts < ? AND local_resp=0""", (mac, since, until)):
+        if _multicast(r["resp_h"]):
+            continue
+        if r["proto"] == "tcp" and (r["resp_bytes"] or 0) >= BIG_DOWNLOAD:
+            v = servers.setdefault(r["resp_h"], {"ip": r["resp_h"], "host": r["host"], "down": 0, "secs": 0.0,
+                                                 "downloads": 0, "resent": 0, "cut": 0})
+            v["down"] += r["resp_bytes"]
+            v["secs"] += r["duration"] or 0
+            v["downloads"] += 1
+            downloads.append((r["resp_bytes"], r["duration"]))
+            v["resent"] += resends(r["history"], "t")
+            v["cut"] += cut_off_by(r["state"], r["history"]) is not None
+            v["host"] = v["host"] or r["host"]
+        x, down = row(r["ts"]), r["resp_bytes"] or 0
+        x["down"] += down
+        x["up"] += r["orig_bytes"] or 0
+        x["conns"] += 1
+        st = r["state"] or ""
+        x["no_answer"] += st in NO_ANSWER
+        if r["proto"] == "tcp":
+            x["resent_srv"] += resends(r["history"], "t")
+            x["resent_dev"] += resends(r["history"], "T")
+        if down >= BIG_DOWNLOAD:  # cut-offs count on downloads only: services drop small idle connections all the time
+            x["big"] += 1
+            cut = cut_off_by(st, r["history"])
+            x["reset_dev"] += cut == "device"
+            x["reset_srv"] += cut == "server"
+            if r["proto"] == "tcp" and (r["duration"] or 0) >= 2:
+                x["rates"].append(8 * down / r["duration"])
+        x["hosts"][r["host"] or r["resp_h"]] += down
+    dns_names = collections.Counter()
+    if ips:
+        ph = ",".join("?" * len(ips))
+        for r in c.execute(f"""SELECT ts, query, rcode, answers FROM dns WHERE orig_h IN ({ph}) AND ts >= ? AND ts < ?
+                               AND query NOT LIKE '%.local' AND query NOT LIKE '%.arpa'""", (*ips, since, until)):
+            ans = (r["answers"] or "").split()
+            if r["rcode"] in ("SERVFAIL", "REFUSED") or "0.0.0.0" in ans or "::" in ans:
+                row(r["ts"])["dns_fail"] += 1
+                dns_names[r["query"]] += 1
+            elif r["rcode"] == "NXDOMAIN":
+                row(r["ts"])["dns_nx"] += 1
+    blocks = []
+    try:
+        with open(UNIFI_EVENTS) as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if since <= (e.get("ts") or 0) < until and ((e.get("src_mac") or "").lower() == mac
+                                                            or e.get("src") in ips):
+                    blocks.append({k: e.get(k) for k in ("ts", "event", "dst", "policy", "title")})
+    except OSError:
+        pass
+    wifi = wifi_record(mac, since, until)
+    for s in wifi["samples"]:  # a sample at t describes the 5 minutes before it: it goes to the row holding most of
+        k = int((s["t"] - HEALTH_STEP / 2) // HEALTH_STEP * HEALTH_STEP)  # them (samples come ~20 s past the mark)
+        if since <= k < until:
+            row(k).setdefault("wifi", s)
+
+    out_rows, spans, wifi_bad = [], [], []
+    for k in sorted(rows):
+        x = rows[k]
+        x["rate"] = _median(x.pop("rates"))
+        hosts = x.pop("hosts")
+        x["top"] = hosts.most_common(1)[0][0] if hosts and hosts.most_common(1)[0][1] > 0 else None
+        resets = x["reset_dev"] + x["reset_srv"]
+        if x["big"] and (resets >= RESTART_MIN or (
+                x["resent_srv"] >= RESTART_RESENT and x["resent_srv"] >= RESENT_PER_GB * x["down"] / 1e9
+                and x["down"] >= STRUGGLE_MIN_DOWN)):
+            x["flags"].append("restarting")
+        if x["dns_fail"] >= 3:
+            x["flags"].append("dns")
+        w = x.get("wifi")
+        if w and (w.get("resent_bad") or (w.get("signal") or 0) <= WIFI_WEAK_DBM):
+            x["flags"].append("wifi")
+            wifi_bad.append(w)
+        if x["flags"] and "restarting" in x["flags"]:
+            if spans and spans[-1]["end"] == k:
+                spans[-1]["end"] = k + HEALTH_STEP
+                spans[-1]["rows"].append(x)
+            else:
+                spans.append({"start": k, "end": k + HEALTH_STEP, "rows": [x]})
+        if x["conns"] or x["flags"] or w:
+            out_rows.append(x)
+
+    notes = []
+    for sp in spans:
+        rs = sp["rows"]
+        rates = [r["rate"] for r in rs if r["rate"] is not None]
+        tops = collections.Counter(r["top"] for r in rs if r["top"])
+        ws = [r["wifi"] for r in rs if r.get("wifi")]
+        worst = max(ws, key=_wifi_worse) if ws else None
+        resent, gb = sum(r["resent_srv"] for r in rs), sum(r["down"] for r in rs) / 1e9
+        cut_dev, cut_srv = sum(r["reset_dev"] for r in rs), sum(r["reset_srv"] for r in rs)
+        notes.append(
+            f"{_hm(sp['start'])}-{_hm(sp['end'])}: downloads struggled: {sum(r['big'] for r in rs)} downloads, "
+            f"the servers resent data at least {resent:,} times" + (f" (about {resent / gb:,.0f} per GB)" if gb else "")
+            + (f", {cut_dev + cut_srv} cut off (by the device {cut_dev}, by the server {cut_srv})" if cut_dev + cut_srv
+               else ", none cut off")
+            + (f", about {_median(rates) / 1e6:.1f} Mbit/s per download" if rates else "")
+            + (f" ({tops.most_common(1)[0][0]})" if tops else "")
+            + (f". Wi-Fi then: {wifi_words(worst)}" if worst else
+               (". No Wi-Fi record for then" if not wifi["samples"] else "")) + ".")
+    if wifi_bad:
+        worst = max(wifi_bad, key=_wifi_worse)
+        notes.append(f"Wi-Fi trouble in {len(wifi_bad)} five-minute stretch(es); the worst "
+                     f"{_hm(worst['t'] - HEALTH_STEP)}-{_hm(worst['t'])}: {wifi_words(worst)}.")
+    for e in wifi["events"]:
+        if e["kind"] in ("moved", "disconnected"):
+            notes.append(f"{_when(e['t'])}: {event_words(e)}.")
+    if dns_names:
+        notes.append(f"{sum(dns_names.values())} DNS lookup(s) failed or were blocked, most often "
+                     f"{', '.join(n for n, _ in dns_names.most_common(3))}.")
+    if blocks:
+        notes.append(f"The UniFi gateway blocked {len(blocks)} of its connection(s).")
+    srv = sorted(servers.values(), key=lambda v: -v["down"])[:12]
+    for v in srv:
+        v["bps"] = 8 * v["down"] / v["secs"] if v["secs"] > 0 else None
+        v["resent_per_gb"] = round(v["resent"] / (v["down"] / 1e9))
+        o = owners.owner(v["ip"]) or {}
+        v["owner"] = o.get("short") or o.get("org")
+    usual = usual_downloads(c, ips, since)
+    if srv and usual:
+        down = sum(v["down"] for v in servers.values())
+        res = sum(v["resent"] for v in servers.values())
+        bps = download_speed(downloads)
+        if bps and usual["bps"] and bps < usual["bps"] / 2:
+            notes.insert(0, f"Its downloads ran at {bps / 1e6:.1f} Mbit/s with {res / (down / 1e9):,.0f} "
+                            f"resends per GB; usual for it: {usual['bps'] / 1e6:.1f} Mbit/s and "
+                            f"{usual['resent_per_gb']:,} per GB (the 14 days before). By server below.")
+    last = wifi["samples"][-1] if wifi["samples"] else None
+    joined = wifi["before"]
+    return {"mac": mac, "name": NAMES_DB.name(mac, ips[0] if ips else None), "ips": ips, "since": since,
+            "until": until, "notes": notes, "rows": out_rows, "events": wifi["events"], "blocks": blocks,
+            "wifi_last": last, "wifi_last_words": wifi_words(last), "joined": joined,
+            "joined_words": f"{_when(joined['t'])}: {event_words(joined)}" if joined else "",
+            "wifi_first": wifi["first"], "dns_failed": dns_names.most_common(10), "servers": srv, "usual": usual}
+
+
+def usual_downloads(c, ips, before, days=RETAIN_DAYS):
+    """The device's downloads in the days before: their speed (download_speed) and server resends per GB (from its
+    addresses, which are indexed; None without at least 100 MB of downloads)."""
+    if not ips:
+        return None
+    ph = ",".join("?" * len(ips))
+    down = res = 0
+    conns = []
+    for r in c.execute(f"""SELECT duration, resp_bytes, history FROM conn WHERE orig_h IN ({ph}) AND ts >= ? AND ts < ?
+                           AND proto='tcp' AND resp_bytes >= ? AND local_resp=0""",
+                       (*ips, before - days * 86400, before, BIG_DOWNLOAD)):
+        down += r["resp_bytes"]
+        conns.append((r["resp_bytes"], r["duration"]))
+        res += resends(r["history"], "t")
+    bps = download_speed(conns)
+    if down < 100e6 or not bps:
+        return None
+    return {"bps": bps, "resent_per_gb": round(res / (down / 1e9)), "down": down}
+
+
+def q_health(c, p):
+    mac = (p.get("mac") or "").lower()
+    if not MAC_RE.match(mac):
+        return {"error": "mac"}
+    try:
+        hours = min(max(float(p.get("hours", 24)), 0.25), RETAIN_DAYS * 24)
+        until = float(p["until"]) if p.get("until") else time.time()
+    except ValueError:
+        return {"error": "hours"}
+    return conn_health(c, mac, until - hours * 3600, until)
+
+
+def find_device(c, who):
+    """A MAC address for a name (or part of one), an IP address or a MAC: (mac, None), or (None, why not)."""
+    who = (who or "").strip().lower()
+    if MAC_RE.match(who):
+        return who, None
+    try:
+        ipaddress.ip_address(who)
+        r = c.execute("SELECT orig_mac FROM conn WHERE orig_h=? AND orig_mac IS NOT NULL ORDER BY ts DESC LIMIT 1",
+                      (who,)).fetchone()
+        mac = (r[0] if r else "") or NAMES_DB.by_ip.get(who, "")
+        return (mac, None) if mac else (None, f"No device found for {who}")
+    except ValueError:
+        pass
+    hits = sorted({m for m, e in NAMES_DB.by_mac.items()
+                   if who in (e.get("name") or "").lower() or who in (e.get("hostname") or "").lower()})
+    if len(hits) > 1:
+        exact = [m for m in hits if (NAMES_DB.by_mac[m].get("name") or "").lower() == who]
+        hits = exact or hits
+    if len(hits) == 1:
+        return hits[0], None
+    return None, "No device by that name." if not hits else "Which one?\n" + "\n".join(
+        f"  {m}  {NAMES_DB.by_mac[m].get('name') or NAMES_DB.by_mac[m].get('hostname')}" for m in hits)
+
+
+def health_cli(argv):
+    """`sudo ids-pi health <device> [--hours H] [--at "YYYY-MM-DD HH:MM" | "HH:MM"] [--span MINUTES]`"""
+    import argparse
+    ap = argparse.ArgumentParser(prog="ids-pi health", description="A device's connection health: its downloads "
+                                 "per 5 minutes beside its Wi-Fi (access point, signal, resent share) and what stands out.")
+    ap.add_argument("device", help="a name (or part of one), an IP address or a MAC address")
+    ap.add_argument("--hours", type=float, default=3, help="the last this many hours (default 3)")
+    ap.add_argument("--at", help='centre on this time instead: "18:50" (today) or "2026-01-31 18:50"')
+    ap.add_argument("--span", type=float, default=60, help="minutes around --at (default 60)")
+    a = ap.parse_args(argv)
+    c = db_connect(DB_PATH, ro=True)
+    NAMES_DB.refresh()
+    mac, why = find_device(c, a.device)
+    if not mac:
+        print(why)
+        return 2
+    if a.at:
+        try:
+            t = time.strptime(a.at if "-" in a.at else time.strftime("%Y-%m-%d ") + a.at, "%Y-%m-%d %H:%M")
+        except ValueError:
+            print('--at takes "HH:MM" or "YYYY-MM-DD HH:MM"')
+            return 2
+        mid = time.mktime(t)
+        since, until = mid - a.span * 30, mid + a.span * 30
+    else:
+        until = time.time()
+        since = until - a.hours * 3600
+    h = conn_health(c, mac, since, until)
+    print(f"{h['name'] or '(no name)'}  {mac}  {', '.join(h['ips'][:3])}")
+    print(f"{_when(since)} to {_when(until)}")
+    if h["wifi_last_words"]:
+        print("Wi-Fi (latest sample):", h["wifi_last_words"])
+    if h["joined_words"]:
+        print("Before that:", h["joined_words"])
+    if not h["wifi_first"]:
+        print("No Wi-Fi record yet: it needs UniFi (UNIFI=yes in site.env); ids-wifi.timer then writes one every "
+              "5 minutes.")
+    print("\nWhat stands out:" if h["notes"] else "\nNothing stands out.")
+    for n in h["notes"]:
+        print(" -", n)
+    if h["servers"]:
+        print("\nDownloads by server:" + (f"  (usual for it: {h['usual']['bps'] / 1e6:.1f} Mbit/s, "
+                                         f"{h['usual']['resent_per_gb']:,} resends per GB)" if h["usual"] else ""))
+        for v in h["servers"]:
+            speed = "%.1f Mbit/s" % (v["bps"] / 1e6) if v["bps"] else "-"
+            print(f"  {v['ip']:15} {fmt_bytes(v['down']):>9} {v['downloads']:3d} downloads {speed:>12} "
+                  f"{v['resent_per_gb']:7,} resends/GB  {v['owner'] or '?'}  {v['host'] or ''}")
+    print("\n time   down      conns big  cut off   resent      speed      Wi-Fi")
+    print("                             dev/srv   srv/dev     per dl")
+    for x in h["rows"]:
+        w = x.get("wifi")
+        speed = "%.1f Mb/s" % (x["rate"] / 1e6) if x["rate"] else "-"
+        flags = "  <- " + ", ".join(x["flags"]) if x["flags"] else ""
+        print(f" {_hm(x['t'])}  {fmt_bytes(x['down']):>8}  {x['conns']:5d} {x['big']:3d}  "
+              f"{x['reset_dev']:3d}/{x['reset_srv']:<3d}  {x['resent_srv']:5d}/{x['resent_dev']:<5d} "
+              f"{speed:>9}  {wifi_words(w) if w else '-'}{flags}")
+    return 0
+
+
 DOH_HOSTS = ("dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com", "chrome.cloudflare-dns.com",
              "dns.quad9.net", "dns11.quad9.net", "doh.opendns.com", "dns.nextdns.io", "dns.adguard-dns.com",
              "doh.cleanbrowsing.org", "dns.controld.com", "doh.mullvad.net", "dns.mullvad.net", "1dot1dot1dot1.cloudflare-dns.com")
@@ -2316,7 +2759,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                "/api/devices": q_devices, "/api/device": q_device, "/api/conns": q_conns, "/api/dns": q_dns,
                "/api/rates": q_rates, "/api/reports": q_reports, "/api/capture": q_capture, "/api/status": q_status,
                "/api/rule": q_rule, "/api/behaviour": q_behaviour, "/api/insights": q_insights,
-               "/api/evidence": q_evidence, "/api/help": q_help, "/api/blocks": q_blocks}
+               "/api/evidence": q_evidence, "/api/help": q_help, "/api/blocks": q_blocks,
+               "/api/health": q_health}
         if route == "/api/me":
             return self.send(200, {"user": self.user(), "tailscale": self.via_tailscale(), "features": features()})
         if route == "/api/explanations":  # ?k=<item key>&k=... : stored explanations, running ones included
@@ -2571,6 +3015,8 @@ if __name__ == "__main__":
         passwd()
     elif len(sys.argv) > 1 and sys.argv[1] == "monitor-key":
         sys.exit(monitor_key_cli(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == "health":
+        sys.exit(health_cli(sys.argv[2:]))
     elif len(sys.argv) > 2 and sys.argv[1] == "dev":
         dev(int(sys.argv[2]))
     elif len(sys.argv) > 1 and sys.argv[1] == "demo":

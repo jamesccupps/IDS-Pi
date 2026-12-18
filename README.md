@@ -54,6 +54,10 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
   router's internet address leaving CGNAT for a public one.
 - **A learning model per device**: each device's hourly behaviour against its own normal for that time of day.
   It flags "uploaded 1.8 GB (usually ~20 MB around this time)".
+- **"Why does the video keep stopping?"**: a device's Connection health, every 5 minutes for the last 14 days: its
+  downloads (cut off, servers resending, speed against its own usual) beside its Wi-Fi with UniFi on (which access
+  point, the signal, and how much of what the access point sent it had to be sent again). It tells a bad Wi-Fi link
+  from a bad route or server, after the fact.
 - **The packets, kept**: every packet for a few days, the start of every connection for a few weeks, and each
   detection's own packets for 90 days, ready for Wireshark.
 - **A console for people, not analysts**: what needs attention first, every device's story, and Acknowledge,
@@ -62,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
 - **Devices with known exploited flaws**: what they announce in the clear (web and SSH servers, UPnP) against CISA's
   list of vulnerabilities attackers use, daily.
 - **Optional extras**: Explain (Claude or a local model looks up the addresses and gives a verdict), UniFi (device
-  names, and your block rules checked against the capture), one-click blocking through UniFi (cut a device off the
+  names, your block rules checked against the capture, and a Wi-Fi record of every wireless client), one-click blocking through UniFi (cut a device off the
   internet or block an address from any alert, removed when its time is up), Home Assistant, Tailscale, and
   read-only keys for another program such as a monitoring hub.
 - **It looks after itself**: a watchdog for the capture, the engines, disk, SSD wear, heat and power; automatic
@@ -117,6 +121,7 @@ The Pi watches a copy of the link between your router and your main switch, and 
 | `sudo ids-pi passwd` | The console password |
 | `sudo ids-pi alerts` | Phone alerts through ntfy |
 | `sudo ids-pi monitor-key NAME` | A read-only key for another program, such as a monitoring hub ([what it reads](docs/api.md)) |
+| `sudo ids-pi health DEVICE` | A device's downloads beside its Wi-Fi, every 5 minutes (`--at 20:30` for another time) |
 | `sudo ids-pi uninstall` | Remove it (data stays unless `--purge`) |
 
 ## Your data, and security

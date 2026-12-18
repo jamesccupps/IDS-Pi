@@ -17,14 +17,22 @@ Network application uses zone-based firewall policies; older versions may name t
   provider's shared CGNAT range) your own block rules drop -> <unifi>/wan.json. ids-analyze uses it to tell
   traffic the router loops back from the provider's other customers. Leaving CGNAT for a public address is a
   finding (kind "unifi_wan"; high when port forwards or UPnP are on: the internet reaches them now).
+- Wi-Fi record: <unifi>/wifi.db, 14 days, read by the console's connection-health report (a device page's
+  "Connection health" tab, `sudo ids-pi health <device>`). UniFi keeps none of this per device itself.
+  - samples: every wireless client every 5 minutes (`--wifi`, ids-wifi.timer; 2 API reads): access point, band,
+    channel, signal, both link rates, the retry and send counters (their difference between two samples is the
+    share of the access point's sends that had to be resent: a bad link shows 30-40%, a good one 0-2%) and the byte
+    counters (tx = towards the device). Plus each access point radio's channel use and client count.
+  - events: Wi-Fi connects, disconnects and moves between access points, from the same system log the 15-minute
+    run reads anyway (the first run also copies the last 14 days UniFi still has).
 
 Key: /etc/ids/unifi.env (UNIFI_URL=https://<gateway address>, UNIFI_API_KEY=...), ideally a View Only admin's key
 (UniFi Network: Settings -> Control Plane -> Integrations). Every API read shows up in UniFi's own audit log, hence
 15 minutes and few calls (7, and 2 more when the router's
-internet address turns public). Overrides for a run on another machine: UNIFI_ENV, IDS_NAMES_OUT, IDS_UNIFI_DIR,
+internet address turns public), plus the Wi-Fi sample's 2 every 5 minutes. Overrides for a run on another machine: UNIFI_ENV, IDS_NAMES_OUT, IDS_UNIFI_DIR,
 --no-findings.
 """
-import argparse, ipaddress, json, os, ssl, sys, time, urllib.error, urllib.request
+import argparse, ipaddress, json, os, re, sqlite3, ssl, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), "/usr/local/lib/ids-pi"]
@@ -38,6 +46,8 @@ EVENTS = os.path.join(DIR, "events.jsonl")
 BLOCKS = os.path.join(DIR, "blocks.json")
 STATE = os.path.join(DIR, "state.json")
 WAN_OUT = os.path.join(DIR, "wan.json")
+WIFI_DB = os.path.join(DIR, "wifi.db")
+WIFI_DAYS = 14
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
 KEEP_DAYS = 14
 CTX = ssl.create_default_context()
@@ -244,18 +254,26 @@ def sync_wan(base, key, devices, policies, zones):
     return found
 
 
-def sync_events(base, key, st):
-    now = int(time.time() * 1000)
-    since = max(st.get("cursor", 0), now - KEEP_DAYS * 86400000)
+def fetch_log(base, key, since, until, pages=20):
+    """The system log between two times (ms), all categories."""
     rows, page = [], 0
-    while page < 20:
+    while page < pages:
         js = call(base, key, "/proxy/network/v2/api/site/default/system-log/all",
-                  {"timestampFrom": since, "timestampTo": now, "pageSize": 200, "pageNumber": page})
+                  {"timestampFrom": since, "timestampTo": until, "pageSize": 200, "pageNumber": page})
         data = js.get("data", []) if isinstance(js, dict) else []
         rows += data
         if len(data) < 200:
             break
         page += 1
+    return rows
+
+
+def sync_events(base, key, st):
+    """The gateway's blocks (SECURITY events) since the last run; also returns every row fetched (the Wi-Fi record
+    takes its connects, disconnects and moves from them)."""
+    now = int(time.time() * 1000)
+    since = max(st.get("cursor", 0), now - KEEP_DAYS * 86400000)
+    rows = fetch_log(base, key, since, now)
     old = []
     try:
         old = [json.loads(l) for l in open(EVENTS) if l.strip()]
@@ -285,15 +303,137 @@ def sync_events(base, key, st):
     os.replace(tmp, EVENTS)
     st["ids"] = [e["id"] for e in keep][-5000:]
     st["cursor"] = now - 600_000  # overlap 10 minutes: events can be logged a little late
-    return new
+    return new, rows
+
+
+# ---------------------------------------------------------------- the Wi-Fi record
+
+def wifi_db():
+    os.makedirs(DIR, exist_ok=True)
+    c = sqlite3.connect(WIFI_DB, timeout=60)
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS samples(t REAL, mac TEXT, ip TEXT, ap TEXT, band TEXT, channel INTEGER, signal INTEGER,
+        noise INTEGER, tx_rate INTEGER, rx_rate INTEGER, retries INTEGER, attempts INTEGER, retry_pct REAL,
+        satisfaction INTEGER, tx_bytes INTEGER, rx_bytes INTEGER, assoc REAL, PRIMARY KEY(mac, t));
+    CREATE TABLE IF NOT EXISTS radios(t REAL, ap TEXT, band TEXT, channel INTEGER, busy INTEGER, busy_self INTEGER,
+        clients INTEGER, retry_pct REAL, PRIMARY KEY(ap, band, t));
+    CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, t REAL, mac TEXT, kind TEXT, ap TEXT, ap_from TEXT,
+        band TEXT, channel TEXT, signal INTEGER, prev_signal INTEGER, detail TEXT);
+    CREATE INDEX IF NOT EXISTS events_mac ON events(mac, t);
+    """)
+    try:
+        os.chmod(WIFI_DB, 0o644)  # the console (another user) reads it
+    except OSError:
+        pass
+    return c
+
+
+def _int(v):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def wifi_sample(base, key, t=None):
+    """One sample of every wireless client and every access point radio. Returns (clients, radios)."""
+    S = "/proxy/network/api/s/default"
+    t = round(t or time.time(), 1)
+    devices = call(base, key, S + "/stat/device").get("data", [])
+    aps = {(d.get("mac") or "").lower(): d.get("name") or d.get("model") or d.get("mac") for d in devices}
+    rows = []
+    for x in call(base, key, S + "/stat/sta").get("data", []):
+        mac = (x.get("mac") or "").lower()
+        if x.get("is_wired") is not False or not mac:
+            continue
+        ap_mac = (x.get("ap_mac") or "").lower()
+        rows.append((t, mac, x.get("ip"), aps.get(ap_mac, ap_mac), x.get("radio"), x.get("channel"), x.get("signal"),
+                     x.get("noise"), x.get("tx_rate"), x.get("rx_rate"), x.get("tx_retries"), x.get("wifi_tx_attempts"),
+                     x.get("wifi_tx_retries_percentage"), x.get("satisfaction"), x.get("tx_bytes"), x.get("rx_bytes"),
+                     x.get("latest_assoc_time") or x.get("assoc_time")))
+    radios = []
+    for d in devices:
+        if d.get("type") != "uap":
+            continue
+        for r in d.get("radio_table_stats") or []:
+            busy = r.get("cu_total")
+            own = (r.get("cu_self_rx") or 0) + (r.get("cu_self_tx") or 0)
+            radios.append((t, d.get("name") or d.get("mac"), r.get("radio"), r.get("channel"), busy, own,
+                           r.get("num_sta"), r.get("tx_retries_pct")))
+    c = wifi_db()
+    try:
+        with c:
+            c.executemany("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            c.executemany("INSERT OR REPLACE INTO radios VALUES(?,?,?,?,?,?,?,?)", radios)
+            cut = t - WIFI_DAYS * 86400
+            c.execute("DELETE FROM samples WHERE t < ?", (cut,))
+            c.execute("DELETE FROM radios WHERE t < ?", (cut,))
+    finally:
+        c.close()
+    return len(rows), len(radios)
+
+
+WIFI_EVENTS = {"CLIENT_CONNECTED_WIRELESS": "connected", "CLIENT_DISCONNECTED_WIRELESS": "disconnected",
+               "CLIENT_ROAMED": "moved"}
+
+
+def wifi_event(r):
+    """A system-log row -> an events row, or None when it isn't a Wi-Fi connect, disconnect or move."""
+    if r.get("category") != "CLIENT_DEVICES":
+        return None
+    kind = WIFI_EVENTS.get(re.sub(r"_\d+$", "", r.get("key") or r.get("event") or ""))
+    if not kind or not r.get("id"):
+        return None
+    p = r.get("parameters") or {}
+    val = lambda k: (p.get(k) or {}).get("name") if isinstance(p.get(k), dict) else None  # noqa: E731
+    mac = ((p.get("CLIENT") or {}).get("id") or "").lower() if isinstance(p.get("CLIENT"), dict) else ""
+    if not mac:
+        return None
+    detail = {}
+    if kind == "disconnected":
+        detail = {"connected_for": val("DURATION"), "up": val("DATA_UP"), "down": val("DATA_DOWN"),
+                  "busy": val("AVG_UTILIZATION"), "interference": val("AVG_INTERFERENCE")}
+    elif kind == "connected":
+        detail = {"how": val("WIFI_STATS")}
+    detail["name"] = (p.get("CLIENT") or {}).get("name") or (p.get("CLIENT") or {}).get("hostname")
+    detail = {k: v.strip() for k, v in detail.items() if isinstance(v, str) and v.strip()}
+    return (r["id"], (r.get("timestamp") or 0) / 1000, mac, kind, val("DEVICE") or val("DEVICE_TO"), val("DEVICE_FROM"),
+            val("RADIO_BAND"), val("CHANNEL"), _int(val("SIGNAL_STRENGTH")), _int(val("PREVIOUS_SIGNAL_STRENGTH")),
+            json.dumps(detail, sort_keys=True))
+
+
+def wifi_events(base, key, rows):
+    """Store the Wi-Fi rows of this run's system log; on the first run also the last 14 days UniFi still keeps."""
+    c = wifi_db()
+    try:
+        if not c.execute("SELECT 1 FROM events LIMIT 1").fetchone():
+            now = int(time.time() * 1000)
+            rows = list(rows) + fetch_log(base, key, now - WIFI_DAYS * 86400000, now, pages=100)
+        evs = [e for e in map(wifi_event, rows) if e]
+        with c:
+            c.executemany("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)", evs)
+            c.execute("DELETE FROM events WHERE t < ?", (time.time() - WIFI_DAYS * 86400,))
+        return len(evs)
+    finally:
+        c.close()
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-findings", action="store_true")
+    ap.add_argument("--wifi", action="store_true", help="only record a Wi-Fi sample (every 5 minutes, ids-wifi.timer)")
     a = ap.parse_args()
     base, key = conf()
     os.makedirs(DIR, exist_ok=True)
+    if a.wifi:  # its own small run: state.json stays the 15-minute run's
+        if not SITE.on("unifi") and "UNIFI_ENV" not in os.environ:
+            print("off: UNIFI=no in site.env")
+        elif not (base and key):
+            print("off: no key in", ENV)
+        else:
+            n, r = wifi_sample(base, key)
+            print(f"Wi-Fi sample: {n} wireless client(s), {r} radio(s)")
+        return
     try:
         st = json.load(open(STATE))
     except (OSError, ValueError):
@@ -310,11 +450,11 @@ def main():
         return
     st["configured"] = True
     msg, found = [], []
-    devices, policies, zones = [], None, None
+    devices, policies, zones, rows = [], None, None, []
     try:
         n, devices = sync_names(base, key)
         msg.append(f"{n} names")
-        new = sync_events(base, key, st)
+        new, rows = sync_events(base, key, st)
         msg.append(f"{len(new)} new UniFi block event(s)")
         st["error"] = None
     except (urllib.error.URLError, OSError, ValueError) as e:
@@ -332,6 +472,12 @@ def main():
         st["wan_error"] = None
     except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError, KeyError) as e:
         st["wan_error"] = f"{type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '') or e}"
+    try:  # the Wi-Fi record's connects, disconnects and moves (the samples are the 5-minute run's)
+        if rows:
+            msg.append(f"{wifi_events(base, key, rows)} Wi-Fi event(s)")
+        st["wifi_error"] = None
+    except (urllib.error.URLError, OSError, ValueError, sqlite3.Error) as e:
+        st["wifi_error"] = f"{type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '') or e}"
     st["last_run"] = time.time()
     write_json(STATE, st)
     threats = [e for e in new if e["event"] == "THREAT_BLOCKED"]
@@ -352,7 +498,8 @@ def main():
             ida.finding(c, sev, kind, dev, text, key=k, dedupe_h=dedupe)
         c.commit()
         c.close()
-    print("; ".join(msg) + (f"; error: {st['error']}" if st.get("error") else ""))
+    print("; ".join(msg) + "".join(f"; {k}: {st[k]}" for k in ("error", "rules_error", "wan_error", "wifi_error")
+                                   if st.get(k)))
 
 
 if __name__ == "__main__":

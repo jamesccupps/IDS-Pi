@@ -7,6 +7,7 @@
   sudo ids-pi update      install the latest release (your settings and data stay)
   sudo ids-pi passwd      set the console password
   sudo ids-pi monitor-key a read-only key for another program, such as a monitoring hub (docs/api.md)
+  sudo ids-pi health X    a device's downloads beside its Wi-Fi, every 5 minutes ("why does the video stop?")
   sudo ids-pi alerts      set up phone alerts (ntfy)
   sudo ids-pi uninstall   remove IDS-Pi (your data stays unless you add --purge)
   ids-pi version
@@ -634,7 +635,7 @@ def cmd_update(a):
 UNITS = ["ids-console.service", "ids-decoy.service", "pcap-ring.service", "capture-nic.service", "zeek.service",
          "suricata.service", "suricata-update.timer", "pcap-prune.timer", "ids-intel-update.timer", "ids-analyze.timer",
          "ids-services.timer", "ids-report.timer", "ids-watchdog.timer", "ids-evidence.timer", "ids-notify.timer",
-         "ids-unifi-sync.timer", "ids-ha-push.timer", "ids-backup.timer"]
+         "ids-unifi-sync.timer", "ids-wifi.timer", "ids-ha-push.timer", "ids-backup.timer"]
 
 
 def cmd_uninstall(a):
@@ -702,6 +703,11 @@ def main():
     m.add_argument("name", nargs="?", default="monitor", help="a name for the key (default: monitor)")
     m.add_argument("--revoke", action="store_true", help="remove the key with this name")
     m.add_argument("--list", action="store_true", help="list the keys and when each was last used")
+    h = sub.add_parser("health", help="a device's connection health: downloads beside its Wi-Fi")
+    h.add_argument("device", help="a name (or part of one), an IP address or a MAC address")
+    h.add_argument("--hours", type=float, help="the last this many hours (default 3)")
+    h.add_argument("--at", help='centre on this time instead: "18:50" (today) or "2026-01-31 18:50"')
+    h.add_argument("--span", type=float, help="minutes around --at (default 60)")
     sub.add_parser("alerts", help="set up phone alerts (ntfy)")
     x = sub.add_parser("uninstall", help="remove IDS-Pi")
     x.add_argument("--purge", action="store_true", help="also delete captures, evidence and settings")
@@ -726,6 +732,10 @@ def main():
             need_root()
             os.execv("/usr/local/bin/ids-console", ["ids-console", "monitor-key", a.name]
                      + (["--revoke"] if a.revoke else []) + (["--list"] if a.list else []))
+        if a.cmd == "health":
+            need_root()
+            extra = [x for k in ("hours", "at", "span") if getattr(a, k) is not None for x in ("--" + k, str(getattr(a, k)))]
+            os.execv("/usr/local/bin/ids-console", ["ids-console", "health", a.device] + extra)
         if a.cmd == "alerts":
             need_root()
             os.execv("/usr/local/sbin/ids-notify-setup", ["ids-notify-setup"])

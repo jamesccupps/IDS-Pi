@@ -1011,6 +1011,58 @@ async function behaviourTab(mac, el) {
   lineChart($("#bchart"), pts, { fmt: v => v.toFixed(0), height: 150, color: "#d29922", id: "beh" });
 }
 
+/* Connection health: the device's downloads per 5 minutes beside its Wi-Fi record (ids-unifi-sync --wifi, with
+   UniFi on), so "the video keeps stopping" can be traced afterwards: cut-off downloads, servers resending, the access
+   point it was on, its signal and how much of what that access point sent it had to be resent. */
+const BANDS = { ng: "2.4 GHz", na: "5 GHz", "6e": "6 GHz" };
+function wifiCell(w) {
+  if (!w) return `<span class="faint">—</span>`;
+  if (!w.ap) return `<span class="dim">not on Wi-Fi</span>`;  // UniFi lists a client for a moment after it leaves
+  const little = w.down_bytes != null && w.down_bytes < 1e6;  // app.py's WIFI_BUSY_BYTES: too few sends to judge
+  return `${esc(w.ap || "?")} <span class="dim">${esc(BANDS[w.band] || w.band || "")} ch ${esc(String(w.channel ?? "?"))} · ${esc(String(w.signal ?? "?"))} dBm · ${Math.round((w.tx_rate || 0) / 1000)}/${Math.round((w.rx_rate || 0) / 1000)} Mbit/s</span>` +
+    (w.resent_pct != null ? ` <span class="chip${w.resent_bad ? " high" : ""}" title="Share of the access point's sends to it that had to be sent again${little ? ": it sent this device too little in these 5 minutes to judge" : ""}">${Math.round(w.resent_pct)}% resent</span>${little ? ` <span class="faint">of ${fmtB(w.down_bytes)}</span>` : ""}` : "");
+}
+const HEALTH_FLAGS = { restarting: ["high", "downloads struggling"], wifi: ["high", "Wi-Fi"], dns: ["medium", "DNS failing"] };
+async function healthTab(mac, hours, el) {
+  el.innerHTML = loading();
+  const h = await api(`/api/health?mac=${encodeURIComponent(mac)}&hours=${hours}`);
+  const ev = e => e.kind === "moved" ? `moved from ${esc(e.ap_from || "?")} to <b>${esc(e.ap || "?")}</b>` : e.kind === "connected" ? `connected to <b>${esc(e.ap || "?")}</b>` : `disconnected from ${esc(e.ap || "?")}${e.detail && (e.detail.connected_for || "").trim() ? ` <span class="dim">after ${esc(e.detail.connected_for.trim())}</span>` : ""}`;
+  const noWifi = !FEAT.unifi ? "No Wi-Fi record: it comes from UniFi (UNIFI=yes in site.env)" : h.wifi_first ? "No samples in this time (wired, or not connected)" : "No Wi-Fi record yet: it starts once ids-wifi.timer has run";
+  el.innerHTML = `<p class="dim" style="margin-top:0">Its internet downloads every 5 minutes${FEAT.unifi ? " beside its Wi-Fi: which access point, the signal, the link speed both ways and how much of what the access point sent it had to be sent again" : ""}.
+      Servers resending a lot of a device's downloads together with a high Wi-Fi resent share mean a bad Wi-Fi link; with clean Wi-Fi the trouble is further out (the internet line or the server). A download counts as cut off only when it was reset before either side closed it. The same report on the sensor: <span class="mono">sudo ids-pi health "${esc(h.name || mac)}" --at HH:MM</span>.</p>
+    <div class="kv"><span class="k">Wi-Fi now</span><span>${h.wifi_last ? wifiCell(h.wifi_last) : `<span class="dim">${noWifi}</span>`}</span>
+      ${h.joined ? `<span class="k">Before that</span><span>${esc(tstr(h.joined.t))}: ${ev(h.joined)}${h.joined.signal != null ? ` <span class="dim">at ${esc(String(h.joined.signal))} dBm</span>` : ""}</span>` : ""}</div>
+    <h2 style="margin-top:16px">What stands out</h2>
+    ${h.notes.length ? `<ul style="margin:4px 0 0 18px;padding:0">${h.notes.map(n => `<li style="margin:4px 0">${esc(n)}</li>`).join("")}</ul>` : `<div class="empty">Nothing in this time: downloads ran through${FEAT.unifi ? " and the Wi-Fi was fine" : ""}.</div>`}
+    <h2 style="margin-top:18px">Downloaded every 5 minutes</h2><div id="hchart"></div>
+    <h2 style="margin-top:18px">Every 5 minutes</h2>
+    ${table([
+      { h: "Time", cls: "nowrap dim", s: x => x.t, f: x => tshort(x.t) },
+      { h: "Down", num: 1, s: x => x.down, f: x => fmtB(x.down) },
+      { h: "Conns", num: 1, s: x => x.conns, f: x => fmtN(x.conns) },
+      { h: "Downloads", num: 1, s: x => x.big, f: x => x.big || `<span class="faint">0</span>` },
+      { h: "Cut off", num: 1, s: x => x.reset_dev + x.reset_srv, f: x => x.reset_dev + x.reset_srv ? `${x.reset_dev + x.reset_srv} <span class="dim">(${x.reset_dev}/${x.reset_srv})</span>` : `<span class="faint">0</span>` },
+      { h: "Resent", num: 1, s: x => x.resent_srv, f: x => x.resent_srv || x.resent_dev ? `≥${x.resent_srv} <span class="dim">/ ${x.resent_dev}</span>` : `<span class="faint">0</span>` },
+      { h: "Speed", num: 1, s: x => x.rate || 0, f: x => x.rate ? fmtBps(x.rate) : `<span class="faint">—</span>` },
+      ...(FEAT.unifi ? [{ h: "Wi-Fi", f: x => wifiCell(x.wifi) }] : []),
+      { h: "", f: x => x.flags.map(f => `<span class="chip ${(HEALTH_FLAGS[f] || [""])[0]}">${esc((HEALTH_FLAGS[f] || [0, f])[1])}</span>`).join(" ") },
+    ], h.rows.filter(x => x.down >= 1e6 || x.flags.length || x.reset_dev + x.reset_srv >= 3).reverse(), { scroll: true, id: "dev-health", empty: "No downloads in this time." })}
+    ${h.servers.length ? `<h2 style="margin-top:18px">Downloads by server${h.usual ? ` <span class="r dim">usual for it: ${fmtBps(h.usual.bps)}, ${fmtN(h.usual.resent_per_gb)} resends per GB</span>` : ""}</h2>` + table([
+      { h: "Server", f: v => `<span class="mono">${esc(v.ip)}</span>${v.host ? ` <span class="dim">${esc(v.host)}</span>` : ""}${v.owner ? ` <span class="faint">${esc(v.owner)}</span>` : ""}` },
+      { h: "Down", num: 1, s: v => v.down, f: v => fmtB(v.down) },
+      { h: "Downloads", num: 1, f: v => fmtN(v.downloads) },
+      { h: "Speed", num: 1, s: v => v.bps || 0, f: v => v.bps ? `<span class="${h.usual && v.bps < h.usual.bps / 2 ? "chip medium" : ""}">${fmtBps(v.bps)}</span>` : "—" },
+      { h: "Resends per GB", num: 1, s: v => v.resent_per_gb, f: v => fmtN(v.resent_per_gb) }], h.servers, { id: "dev-health-srv" }) +
+      `<p class="dim" style="font-size:12.5px">The same app can be sent from different servers on different nights (video sites pick a cache near you). One much slower than usual, while the Wi-Fi looks fine, is a problem on that route, not in your network.</p>` : ""}
+    <p class="dim" style="font-size:12.5px">Cut off: downloads reset before either side closed them (by the device / by the server). Resent: data the servers sent again (at least; Zeek counts in steps of 10) / the device sent again. Speed: the middle download's average.${FEAT.unifi ? " Wi-Fi resent: the share of the access point's sends to it that went again; it counts (red, and the Wi-Fi flag) at 15% or more, and only when the access point sent it at least 1 MB in those 5 minutes. A signal of -75 dBm or weaker flags the Wi-Fi too." : ""}</p>
+    ${h.events.length ? `<h2 style="margin-top:18px">Wi-Fi connections</h2>` + table([
+      { h: "When", cls: "nowrap dim", f: e => tstr(e.t) }, { h: "What", f: ev },
+      { h: "Signal", num: 1, f: e => e.signal != null ? `${esc(String(e.signal))} dBm` : "" },
+      { h: "", cls: "dim", f: e => esc([BANDS[e.band] || e.band, e.channel ? "ch " + e.channel : ""].filter(Boolean).join(" ")) }], h.events.slice().reverse()) : ""}
+    ${h.dns_failed.length ? `<h2 style="margin-top:18px">DNS lookups that failed or were blocked</h2>` + table([{ h: "Name", cls: "mono", f: r => esc(r[0]) }, { h: "Times", num: 1, f: r => fmtN(r[1]) }], h.dns_failed) : ""}`;
+  stackChart($("#hchart"), h.rows, [["down", "var(--down)", "Download"]], { label: x => tshort(x.t), height: 140 });
+}
+
 async function pageDevice(mac) {
   const hours = +pref("hours", 24);
   main().innerHTML = loading();
@@ -1060,6 +1112,7 @@ async function pageDevice(mac) {
     "Apps": () => appBars(d.apps),
     "Still running": () => longTable(d.long_running, false),
     "Behaviour": () => `<div id="beh"></div>`,
+    "Connection health": () => `<div id="hlth"></div>`,
     "Countries": () => bars(d.countries, { total: r => r.b, label: r => `<span class="flag">${flag(r.cc)}</span> ${esc(r.cc)}`, value: r => fmtB(r.b) + " · " + fmtN(r.n) + " conns" }),
     "Alerts": () => alertTable(d.alerts, true),
     "Fingerprints": () => `<h2 style="margin-top:4px">TLS client fingerprints (JA4)</h2><p class="dim" style="margin-top:0">Which software made the encrypted connections. A new fingerprint on a device that normally has one or two is worth a look.</p>` +
@@ -1076,6 +1129,7 @@ async function pageDevice(mac) {
     $$("#tabs button").forEach(b => b.onclick = () => show(b.textContent));
     $("#tab").innerHTML = render();
     if (k === "Behaviour") behaviourTab(mac, $("#beh")).catch(e => { $("#beh").innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
+    if (k === "Connection health") healthTab(mac, hours, $("#hlth")).catch(e => { $("#hlth").innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
   };
   show(hashParams().get("tab") || "Destinations");
 }
@@ -1361,6 +1415,7 @@ async function pageHelp() {
         <dt><code>sudo ids-pi update</code></dt><dd>install the latest release; settings and data stay</dd>
         <dt><code>sudo ids-pi passwd</code></dt><dd>the console password</dd>
         <dt><code>sudo ids-pi alerts</code></dt><dd>phone alerts through ntfy</dd>
+        <dt><code>sudo ids-pi health NAME</code></dt><dd>a device's downloads beside its Wi-Fi, every 5 minutes (its page's Connection health tab)</dd>
       </dl></div>
     <div class="card help span2"><h2>More help</h2>
       <p>${link("getting-started.md", "Getting started")} · ${link("mirror-port.md", "Setting up the mirror port")} ·

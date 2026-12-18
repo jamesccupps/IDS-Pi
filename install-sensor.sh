@@ -202,7 +202,7 @@ for u in pcap-ring.service pcap-prune.service pcap-prune.timer ids-intel-update.
   ids-analyze.service ids-analyze.timer ids-services.service ids-services.timer ids-report.service ids-report.timer \
   ids-watchdog.service ids-watchdog.timer \
   ids-evidence.service ids-evidence.timer ids-notify.service ids-notify.timer ids-decoy.service \
-  ids-unifi-sync.service ids-unifi-sync.timer ids-ha-push.service ids-ha-push.timer ids-backup.service ids-backup.timer \
+  ids-unifi-sync.service ids-unifi-sync.timer ids-wifi.service ids-wifi.timer ids-ha-push.service ids-ha-push.timer ids-backup.service ids-backup.timer \
   ids-respond.path ids-respond.service ids-respond.timer; do
   install -m 644 "systemd/$u" /etc/systemd/system/
 done
@@ -246,7 +246,8 @@ TIMERS="suricata-update.timer pcap-prune.timer ids-intel-update.timer ids-analyz
 OFF=""
 if on decoy; then SERVICES="$SERVICES ids-decoy.service"; else OFF="$OFF ids-decoy.service"; fi
 if on notify; then TIMERS="$TIMERS ids-notify.timer"; else OFF="$OFF ids-notify.timer"; fi
-if on unifi; then TIMERS="$TIMERS ids-unifi-sync.timer"; else OFF="$OFF ids-unifi-sync.timer"; fi
+# with UniFi: names and blocks every 15 minutes, and the Wi-Fi record (a sample of every wireless client) every 5
+if on unifi; then TIMERS="$TIMERS ids-unifi-sync.timer ids-wifi.timer"; else OFF="$OFF ids-unifi-sync.timer ids-wifi.timer"; fi
 if on home_assistant; then TIMERS="$TIMERS ids-ha-push.timer"; else OFF="$OFF ids-ha-push.timer"; fi
 # blocking: the path unit starts ids-respond when the console files a request; the timer ends blocks on time
 if on unifi && on respond; then TIMERS="$TIMERS ids-respond.path ids-respond.timer"; else OFF="$OFF ids-respond.path"; fi

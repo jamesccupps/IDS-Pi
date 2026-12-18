@@ -73,6 +73,15 @@ turn the order round). Click a device for:
 
 - traffic by hour, its apps and destinations, connections still open;
 - **Behaviour**: the learning model's score for every hour and the device's usual values at each time of day;
+- **Connection health**: for "the video keeps stopping". Its internet downloads every 5 minutes (how many, how many
+  were cut off and by which side, how much the servers had to resend, the speed) beside its Wi-Fi with UniFi on
+  (the access point, band, channel, signal, link speed, and the share of the access point's sends to it that went
+  again). "What stands out" puts the bad stretches in words, with the Wi-Fi at the time, moves between access
+  points, failed DNS lookups and the gateway's blocks; "Downloads by server" compares each server with the
+  device's own usual speed. A bad Wi-Fi link shows as servers resending *and* a high Wi-Fi resent share; with
+  clean Wi-Fi the trouble is further out (the internet line, the route or the server). The same report on the
+  Pi: `sudo ids-pi health "Living room TV" --at 20:30` (a name or part of one, an IP or a MAC; `--hours`,
+  `--span`);
 - local peers, connections from outside, DNS lookups, countries;
 - its alerts and findings;
 - TLS fingerprints (JA4) and user agents: the software it runs;

@@ -101,6 +101,14 @@ Debian 12 or 13 machine should work in principle, but the installer is only trie
 Wi-Fi devices' traffic crosses the uplink like any other once it leaves the access point, so it's seen. Two Wi-Fi
 devices on the same network talking directly is the blind spot.
 
+**A device's video keeps stopping. Is it the Wi-Fi?**
+Open the device's page, **Connection health**, or run `sudo ids-pi health "<its name>" --at 20:30` on the Pi for
+the time it happened (up to 14 days back). Servers resending a lot while the Wi-Fi column shows a high resent share
+(red) is the Wi-Fi link: the device on a far access point, say. Servers resending or downloads much slower than
+its usual while the Wi-Fi is clean is further out: your internet line, the route to that server, or the server
+(video sites send from different caches on different nights; "Downloads by server" shows which). The Wi-Fi column
+needs UniFi on; without it the report still shows the downloads.
+
 **Is it safe to expose the console to the internet?**
 No. Use it on your network, or through Tailscale or another VPN.
 

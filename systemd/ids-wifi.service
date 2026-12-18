@@ -1,0 +1,9 @@
+[Unit]
+Description=Wi-Fi sample of every wireless client from UniFi (read only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/ids-unifi-sync.py --wifi

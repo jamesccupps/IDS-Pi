@@ -64,7 +64,7 @@ The ports (8443 for the console, 8099 on loopback for the sensor's own tools and
 |---|---|---|
 | `NOTIFY`, `NTFY_URL`, `QUIET_HOURS`, `NTFY_ACTIONS` | off | [Phone alerts](alerts.md) |
 | `TAILSCALE` | off | The console through `tailscale serve`, with no password (Tailscale identifies you), and labels for your Tailscale devices' traffic |
-| `UNIFI` | off | Device names, the gateway's own blocks and your device block rules, from a View Only API key in `/etc/ids/unifi.env` |
+| `UNIFI` | off | Device names, the gateway's own blocks, your device block rules and a Wi-Fi record of every wireless client (for a device's Connection health), from a View Only API key in `/etc/ids/unifi.env`. 7 API reads every 15 minutes and 2 every 5 |
 | `UNIFI_BLOCKING` | off | One-click blocking from the console (a device's internet, or one internet address). Needs `UNIFI=yes` and a key that can change settings |
 | `BLOCK_PROTECT` | empty | MACs or IPs never to block, besides your gateways, UniFi gear and the sensor |
 | `HOME_ASSISTANT_URL` | empty | The sensor's status on a webhook every 5 minutes ([Home Assistant](home-assistant.md)) |
@@ -94,6 +94,7 @@ alert, and they're left out of the learning model's upload figure:
 | `/etc/ids/local-api-token` | How the sensor's own tools reach the console's loopback port |
 | `/var/lib/ids-console` | The console's database (14 days), password hash, Claude key |
 | `/var/lib/ids-analyze` | Findings, the learning model, reports, alert state |
+| `/var/lib/ids-unifi` | What UniFi said: the gateway's blocks, your block rules, the router's internet address, the Wi-Fi record (`wifi.db`, 14 days) |
 | `/srv/pcap`, `/var/log/suricata/pcap`, `/srv/evidence` | The three packet stores |
 | `/opt/zeek/logs` | Zeek's logs (120 days) |
 | `/opt/ids-pi/src` | The release you installed from |
