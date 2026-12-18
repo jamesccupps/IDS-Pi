@@ -1330,6 +1330,7 @@ async function pageStatus() {
         <h2 style="margin-top:16px">Phone alerts</h2><div class="dim">${FEAT.notify && s.notify && s.notify.configured ? `On, through ntfy${s.notify.last_sent ? ` · last sent ${ago(s.notify.last_sent)}` : ""}${s.notify.error ? ` · <span style="color:#ff8a82">${esc(s.notify.error)}</span>` : ""}` : FEAT.notify ? "Off until a topic is set: sudo ids-notify-setup" : "Off: NOTIFY=no in site.env."}</div>
 </div>
     </div>
+    ${accuracyCard(s.accuracy)}
     <div class="card" style="margin-top:14px"><h2>Sensor events <span class="r dim">the watchdog, every 5 minutes · last 7 days · short spikes are notes, lasting problems alert your phone</span></h2>${table([
       { h: "When", cls: "dim nowrap", f: r => tstr(r.last) + (r.n > 1 && r.first < r.last - 60 ? `<div class="faint">first ${tstr(r.first)}</div>` : "") },
       { h: "", f: r => r.kind === "sensor_ok" ? `<span class="chip ok">back to normal</span>` : r.severity === "info" ? `<span class="chip">note</span>` : `<span class="chip ${esc(r.severity)}">problem</span>` },
@@ -1404,7 +1405,7 @@ async function pageHelp() {
         <dt>Reports</dt><dd>the daily report at 6:30 AM</dd>
         <dt>Evidence</dt><dd>the saved packets of each detection</dd>
         <dt>Capture</dt><dd>the packet stores and their files</dd>
-        <dt>Status</dt><dd>the sensor itself: services, jobs, sensor problems</dd>
+        <dt>Status</dt><dd>the sensor itself: services, jobs, sensor problems, and the daily accuracy checks (what it reports, compared with other sources)</dd>
         <dt>Settings</dt><dd>Explain with Claude, and what you marked as normal</dd>
       </dl></div>
     <div class="card help"><h2>On the Pi</h2>
@@ -1416,6 +1417,7 @@ async function pageHelp() {
         <dt><code>sudo ids-pi passwd</code></dt><dd>the console password</dd>
         <dt><code>sudo ids-pi alerts</code></dt><dd>phone alerts through ntfy</dd>
         <dt><code>sudo ids-pi health NAME</code></dt><dd>a device's downloads beside its Wi-Fi, every 5 minutes (its page's Connection health tab)</dd>
+        <dt><code>sudo ids-pi accuracy</code></dt><dd>the accuracy checks: what the sensor reports, against other sources (also on Status, daily)</dd>
       </dl></div>
     <div class="card help span2"><h2>More help</h2>
       <p>${link("getting-started.md", "Getting started")} · ${link("mirror-port.md", "Setting up the mirror port")} ·
@@ -1424,6 +1426,24 @@ async function pageHelp() {
       <a href="https://github.com/${esc(FEAT.repo || "jamesccupps/IDS-Pi")}/issues" target="_blank" rel="noopener noreferrer">Report a problem</a></p>
       <p class="faint">IDS-Pi ${esc(FEAT.version || "")}${FEAT.latest ? ` · version ${esc(FEAT.latest)} is out: <code>sudo ids-pi update</code>` : ""}</p></div>
   </div>`;
+}
+
+/* What the sensor reports, against other sources (ids-analyze's daily accuracy checks) */
+function accuracyCard(a) {
+  const head = `<h2>Accuracy checks <span class="r dim">${a ? `once a day with the report · last ${ago(a.ts)}` : "once a day with the report"}</span></h2>`;
+  if (!a) return `<div class="card" style="margin-top:14px">${head}<div class="dim">The first checks run with the next daily report (6:30).</div></div>`;
+  const chip = k => !k.checked ? `<span class="chip">nothing to check</span>`
+    : !k.differ ? `<span class="chip ok">all agree</span>`
+    : `<span class="chip ${/^none/.test(k.expect) ? "medium" : ""}">${fmtN(k.differ)} disagree</span>`;
+  return `<div class="card" style="margin-top:14px">${head}
+    <div class="dim" style="margin-bottom:8px">Each check puts something this sensor reports beside a second source over the last 24 hours and counts where they disagree.</div>
+    ${table([
+      { h: "Check", f: k => `<b>${esc(k.title)}</b><div class="dim" style="font-size:12.5px;max-width:640px">${esc(k.what)}</div>`
+        + (k.detail ? `<div class="faint" style="font-size:12px;max-width:640px">${esc(k.detail)}</div>` : "")
+        + (k.examples && k.examples.length ? `<div class="faint mono" style="font-size:11.5px;margin-top:3px;word-break:break-word;max-width:640px">e.g. ${k.examples.slice(0, 3).map(esc).join(" · ")}</div>` : "") },
+      { h: "Result", f: k => `${chip(k)}<div class="faint" style="font-size:12px;margin-top:3px">${fmtN(k.differ)} of ${fmtN(k.checked)}${k.checked ? ` (${(100 * k.differ / k.checked).toFixed(1)}%)` : ""}<br>expected ${esc(k.expect)}</div>` },
+    ], a.checks || [])}
+    ${(a.not_checked || []).map(x => `<div class="faint" style="margin-top:6px;font-size:12.5px">Not checked here: ${esc(x)}</div>`).join("")}</div>`;
 }
 
 /* ---------- router */

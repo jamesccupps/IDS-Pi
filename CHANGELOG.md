@@ -15,10 +15,38 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   radio's channel use, for 14 days (`<unifi>/wifi.db`); the 15-minute run adds Wi-Fi connects, disconnects and
   moves from UniFi's system log (the first run copies the 14 days UniFi still has).
 - The demo has a tablet whose video kept stopping on a far access point.
+- **Accuracy checks, every day**: what the sensor reports, put beside a second source (a connection's own name,
+  the capture, UniFi's own records), with how many disagree. On the Status page, in the daily report, in
+  `/api/status` (`accuracy`), and `sudo ids-pi accuracy` any time.
+  See [what things are called](docs/design.md#what-things-are-called).
+
+### Fixed
+- **Names.** A connection without a TLS/HTTP name of its own took the name of the last lookup its device made for
+  that address, even when the device had looked up two sites there (one company's sites often share addresses:
+  the wrong one about 5% of the time). It now takes a lookup's name only when the device looked up one site there,
+  and findings say "an address it looked up as X". Check-ins took the most common name ANY device used for an
+  address, and then skipped the connection when that borrowed name was a big service: now only the device's own
+  lookups name them. HTTP Host ports no longer make a second site (`example.com:80`).
+- **Names from the hour before.** A connection whose TLS record was in the previous hour's log lost its name, so a
+  long nightly backup could be reported as a big upload to a bare address instead of the expected backup.
+- **Remote-control sightings** never come from a lookup on a CDN front end, where one address serves thousands of
+  sites (Google's serve Chrome's update check and Chrome Remote Desktop alike). A few short connections read
+  "contacted the servers of X", not "started using X", with one more finding if a session follows; three or more
+  services contacted by one program within two minutes are called a test or a scanner.
+- **Uploads over Tailscale** to your own devices are a note that names them, not a medium "upload to <address>".
+- **IoT "reached"** only what answered: a device your firewall blocks no longer "reaches" new domains.
+- **Device names.** A device UniFi doesn't know no longer takes the name UniFi lists at its address; by address,
+  the client UniFi sees connected now wins over an old one's last address. Same in the console.
+- **Scans** leave out name lookups and discovery (DNS, NetBIOS, mDNS, LLMNR, SSDP, WS-Discovery).
+- **Console:** connections are named the same way (it also used any device's latest lookup); a UniFi block's
+  outside address is named by the blocked device's own lookup, matched exactly (1.2.3.4 no longer matches
+  11.2.3.45), and so is the lookup search by address. ARP sweeps say "silent for the past 7 days", not "unused".
 
 ### Updating
 - `sudo ids-pi update` installs and starts `ids-wifi.timer` when UniFi is on. The Wi-Fi side of the report starts
   from then; the connection side works back 14 days at once.
+- The analysis database gains two tables on the first run (`uidnames`, `reached`; the second starts from what
+  each device already knew, so nothing is "new" again). The first accuracy checks come with the next daily report.
 
 ## [0.9.4] — 2026-12-17
 

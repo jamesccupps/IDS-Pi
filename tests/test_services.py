@@ -228,7 +228,8 @@ class Findings(unittest.TestCase):
         self.assertEqual(len(f), 1, f)
         key, sev, kind, text = f[0]
         self.assertEqual((sev, kind, key), ("medium", "remote_tool", "remote_tool|m1|anydesk.com"))
-        self.assertIn("started using AnyDesk", text)
+        self.assertIn("contacted the servers of AnyDesk", text)  # one short connection: a contact, not a session
+        self.assertIn("not yet a session", text)
         self.assertIn(f"1 connection to {ANYDESK}", text)
         self.assertNotIn("None", text)
         self.assertEqual(self.run_("m1", PC, "relay-2.net.anydesk.com"), [])  # the second hour says nothing
@@ -251,7 +252,12 @@ class Findings(unittest.TestCase):
     def test_tunnels(self):
         f = self.run_("m1", PC, "api.playit.gg")
         self.assertEqual((f[0][1], f[0][2]), ("medium", "tunnel"))
+        self.assertIn("contacted the servers of playit.gg", f[0][3])
+        f = self.run_("m1b", PC, "api.playit.gg", sent=40000, recv=900000, n=6)  # a real session
         self.assertIn("opened a tunnel through playit.gg", f[0][3])
+        f = self.run_("m1c", PC, ANYDESK, sent=300000, recv=2000000, n=4)
+        self.assertIn("started using AnyDesk", f[0][3])
+        self.assertIn("can see or control", f[0][3])
         f = self.run_("m1", PC, "abc.ngrok-free.app")
         self.assertEqual(f[0][2], "tunnel_site")
         self.assertIn("served through ngrok", f[0][3])
@@ -314,6 +320,8 @@ class Findings(unittest.TestCase):
     def test_the_quiet_modes(self):
         f = self.run_("m13", PC, ANYDESK, mode="note")  # a new install's first days
         self.assertEqual(f[0][1], "low")
+        self.assertIn("had contacted AnyDesk's servers", f[0][3])
+        f = self.run_("m13b", PC, ANYDESK, sent=300000, recv=2000000, n=4, mode="note")
         self.assertIn("was already using AnyDesk", f[0][3])
         self.assertEqual(self.run_("m14", PC, ANYDESK, mode="silent"), [])  # reading old logs: remembered, no finding
         self.assertEqual(self.seen("m14"), (1,))
@@ -416,7 +424,7 @@ class Wiring(unittest.TestCase):
         ida.analyze_hour(c, ida.Names(), "h1", self.anydesk_hour(), None)
         f = findings(c, "remote_tool")
         self.assertEqual([x["severity"] for x in f], ["low"])
-        self.assertIn("was already using AnyDesk", f[0]["detail"])
+        self.assertIn("had contacted AnyDesk's servers", f[0]["detail"])
 
     def test_the_five_minute_check_reads_the_hour_in_progress(self):
         write_log(os.path.join(self.cur, "ssl.log"), [tls("o1", ANYDESK, "198.51.100.1", ts=NOW - 120)])  # still open
@@ -447,7 +455,7 @@ class Wiring(unittest.TestCase):
             self.assertIsNone(ida.seed_services(c, ida.Names()))  # once
         f = findings(c, "remote_tool")
         self.assertEqual([(x["severity"], x["device"]) for x in f], [("low", PC_MAC)])
-        self.assertIn("was already using AnyDesk", f[0]["detail"])
+        self.assertIn("had contacted AnyDesk's servers", f[0]["detail"])
         self.assertEqual(c.execute("SELECT device, n FROM svcseen").fetchall(), [(PC_MAC, 1)])
         ida.analyze_hour(c, ida.Names(), "h1", self.anydesk_hour(), None)
         self.assertEqual(len(findings(c, "remote_tool")), 1)  # the next real use is no news

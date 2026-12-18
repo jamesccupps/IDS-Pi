@@ -363,6 +363,35 @@ def write_files(app):
                    "last_sent": now - 3600, "last_run": now - 60, "error": None}, f)
     with open(site.path("analyze", "backup.json"), "w") as f:
         json.dump({"last": now - 5 * 3600, "file": "ids-pi-demo.tar.gz", "size": "412K"}, f)
+    # The daily accuracy checks (the demo has no archived logs to run them on: a made-up day, like the rest)
+    with open(site.path("analyze", "accuracy.json"), "w") as f:
+        json.dump({"ts": now - 5 * 3600, "since": now - 29 * 3600, "checks": [
+            {"id": "conn_names", "title": "Connection names from lookups", "checked": 18240, "differ": 21,
+             "what": "where a connection carried its own name and its device had also looked up one site at that "
+                     "address, whether the lookup named the same site", "expect": "a few %",
+             "detail": "21,630 connections named by themselves, 6,912 only by their device's lookup (shown as "
+                       "\"looked up as\"), 24,488 with no name",
+             "examples": ["lookup example.com, connection example.net (12)", "lookup example.org, connection "
+                          "cdn.example (9)"]},
+            {"id": "service_lookups", "title": "Remote-control and tunnel sightings from lookups", "checked": 2,
+             "differ": 0, "what": "sightings named by a lookup, against the names the same device's other "
+                                   "connections to that address carried that hour", "expect": "none", "examples": []},
+            {"id": "device_addresses", "title": "Device addresses: UniFi vs the capture", "checked": 12, "differ": 1,
+             "what": "each device the capture saw, by MAC: the address UniFi lists for it against the one it used",
+             "expect": "few (a device that moved within the day)",
+             "examples": ["Phone: UniFi 192.168.1.30, capture 192.168.1.44"]},
+            {"id": "block_names", "title": "UniFi block events: device names", "checked": 4, "differ": 0,
+             "what": "the device name in each UniFi block event against that device's own UniFi record",
+             "expect": "none", "examples": []},
+            {"id": "blocks_held", "title": "UniFi blocks vs the capture", "checked": 4, "differ": 0,
+             "what": "UniFi block events whose traffic the capture saw (LAN side): whether any of it was answered",
+             "expect": "none (an answer before a block can be normal for an intrusion-prevention block)",
+             "examples": []},
+            {"id": "scans", "title": "Scan findings", "checked": 0, "differ": 0,
+             "what": "scan findings counted from connection attempts only (name lookups and discovery on ports 53, "
+                     "137, 138, 1900, 3702, 5353, 5355 are left out)", "expect": "none", "examples": []}],
+            "not_checked": ["Remote-control and tunnel findings against the programs installed on each device: needs "
+                            "an installed-program list from an endpoint agent or inventory tool."]}, f)
     with open(site.path("console", "claude.json"), "w") as f:
         json.dump({"api_key": "demo-not-a-real-key-0000", "set_at": now - 6 * 86400, "set_by": "demo"}, f)
     # UniFi: the gateway's own blocks, a device block rule, and the capture's confirmation of it

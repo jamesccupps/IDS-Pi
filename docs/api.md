@@ -129,7 +129,13 @@ Every item has a stable `key`. The console uses the same key for acknowledging, 
   "sensor_events": [{"first": 1797422200.8, "last": 1797422200.8, "n": 1, "severity": "info", "kind": "sensor",
                      "detail": "Suricata dropped 2.3% of packets for a few minutes ..."}],
   "counts": {"conn": 26516, "dns": 8825, "alerts": 185, "notices": 3, "intel": 1},
-  "notices": [], "intel_hits": [], "muted": [], "db_oldest": 1797281806.9, "sizes": {"Console database": 16146432}
+  "notices": [], "intel_hits": [], "muted": [], "db_oldest": 1797281806.9, "sizes": {"Console database": 16146432},
+  "accuracy": {"ts": 1797430000.1, "since": 1797343600.1, "checks": [
+    {"id": "conn_names", "title": "Connection names from lookups", "what": "...", "checked": 43008, "differ": 53,
+     "expect": "a few %", "detail": "...", "examples": ["lookup example.com, connection example.net (30)"]},
+    {"id": "blocks_held", "title": "UniFi blocks vs the capture", "what": "...", "checked": 34, "differ": 0,
+     "expect": "none", "examples": []}],
+   "not_checked": ["Remote-control and tunnel findings against the programs installed on each device: ..."]}
 }
 ```
 
@@ -141,6 +147,10 @@ Every item has a stable `key`. The console uses the same key for acknowledging, 
   drive starts warning). `warning` is the drive's critical-warning flags: anything but 0 is a problem.
 - **Updates:** `timers["suricata-update.timer"].last` is the last rule update. `intel.updated` is when the threat
   lists last changed. `latest` is a newer IDS-Pi release, or `null`.
+- `accuracy` is the daily accuracy checks (`null` before the first daily report): for each check, how many
+  things were `checked`, how many `differ` from the second source, and what to `expect`. A check whose `expect`
+  starts with "none" and has `differ` above 0 is worth a look. Ids: `conn_names`, `service_lookups`,
+  `device_addresses`, `block_names`, `blocks_held`, `scans`.
 - `sensor_events` are the watchdog's own findings from the last 7 days (`kind` `sensor` is a problem, `sensor_ok` a
   recovery). A timer the system doesn't list comes back as `{}`. Parts that are switched off (`unifi`, `notify`,
   `backup`) say `"configured": false` or are `{}`.

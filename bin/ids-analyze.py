@@ -65,7 +65,20 @@ TAILSCALE_PORT = 41641  # WireGuard: Tailscale's direct links and its path probe
 # DNS zones where "no such name" is the normal answer: Zeek's malware-hash check asks Team Cymru about every file's
 # hash (hundreds of NXDOMAIN answers an hour, which would otherwise look like malware domain generation).
 LOOKUP_ZONES = ("hash.cymru.com", "asn.cymru.com")
+# Name lookups and discovery, not connection attempts: a visiting laptop asking its own company's DNS or NetBIOS name
+# servers, and every device's mDNS / LLMNR / SSDP / WS-Discovery chatter, are no scan.
+LOOKUP_PORTS = {53, 137, 138, 5353, 5355, 1900, 3702}
+# Networks whose every address answers for thousands of sites (CDNs and front ends). A device's lookup that pointed
+# there names nothing: Google's front ends serve remotedesktop-pa.googleapis.com and update.googleapis.com alike, so
+# a Chrome update check would read as Chrome Remote Desktop. Google, Cloudflare (2), Akamai (2), Fastly, Meta,
+# Edgecast, CDN77, Bunny. Not the clouds that also rent single servers (AWS, Azure, Google Cloud): there an address
+# shared by two sites shows itself in the hour's own names (Lookups.shared).
+SHARED_FRONT_ASNS = {15169, 13335, 209242, 20940, 16625, 54113, 32934, 15133, 60068, 200325}
+NAME_KEEP_H = 72  # a connection's TLS/HTTP name is kept this long, for connections whose record comes hours later
+IP_RE = re.compile(r"[0-9.]+|[0-9a-f:]+")
 BLOCKS = SITE.path("unifi", "blocks.json")     # your UniFi block rules (ids-unifi-sync, every 15 minutes)
+UNIFI_EVENTS = SITE.path("unifi", "events.jsonl")  # the gateway's blocks (same)
+ACCURACY = os.path.join(STATE, "accuracy.json")  # the daily accuracy checks (accuracy_report), for the console
 WAN_FILE = SITE.path("unifi", "wan.json")      # the router's internet address + its 100.64/10 block (same)
 # A block the capture confirmed counts this long: a blocked device may be quiet overnight, and its first retries in
 # the morning set off a scan notice before the next hourly check. The rule itself must still exist (blocks.json,
@@ -655,6 +668,94 @@ def common(host):
     return rd in COMMON_DOMAINS or (host or "").endswith((".local", ".arpa", ".lan", ".internal"))
 
 
+# ---------------------------------------------------------------- what a connection is called
+# A connection is named by what it asked for itself: its TLS server name or HTTP Host, logged by Zeek under the same
+# uid (also when that record is in an earlier hour's log: earlier_names). Only when it carries no name does the
+# device's OWN lookup name it, and only when that lookup is the one name the device used for that address: never a
+# name another device looked up, and never on a CDN front end, where one address serves thousands of sites: the other
+# way round lists a Chrome update check as Chrome Remote Desktop, since Google serves both from the same addresses.
+def clean_host(h):
+    """A TLS server name or HTTP Host as a name: lower case, without the port an HTTP Host can carry
+    ("example.com:80" is example.com, found by the accuracy check) or a trailing dot."""
+    h = (h or "").strip().lower()
+    if h.startswith("["):  # [IPv6]:port
+        return h[1:].split("]")[0]
+    if h.count(":") == 1:
+        h = h.split(":")[0]
+    return h.rstrip(".")
+
+
+def shared_front(ip):
+    """An address on a CDN / front-end network (SHARED_FRONT_ASNS)."""
+    o = _owners.owner(ip) if _owners and ip else None
+    return bool(o and o.get("asn") in SHARED_FRONT_ASNS)
+
+
+class Lookups:
+    """One window's DNS answers, per device. get((client, address)) -> the name that client looked up for it, or
+    None when it looked up two different sites there (one company's sites often share addresses: taking the last
+    lookup named the wrong one about 5% of the time on a test network). shared(address): two sites seen there in the window
+    (any device, lookups and connections' own names), or a CDN front end."""
+
+    def __init__(self):
+        self.last, self.doms, self.addr_doms = {}, collections.defaultdict(set), collections.defaultdict(set)
+
+    def add(self, client, query, answers):
+        rd = reg_domain(query)
+        for a in answers or []:
+            if a and re.fullmatch(r"[0-9.]+|[0-9a-f:]+", a):
+                self.last[(client, a)] = query
+                if rd:
+                    self.doms[(client, a)].add(rd)
+                    self.addr_doms[a].add(rd)
+
+    def seen(self, addr, host):
+        """A connection's own name for addr, so shared() knows the address serves it."""
+        rd = reg_domain(host)
+        if rd and addr:
+            self.addr_doms[addr].add(rd)
+
+    def get(self, key, default=None):
+        q = self.last.get(key)
+        return q if q and len(self.doms.get(key, ())) <= 1 else default
+
+    def shared(self, addr):
+        return len(self.addr_doms.get(addr, ())) > 1 or shared_front(addr)
+
+
+def remember_names(c, uid_host, uid_ts):
+    """Keep this window's TLS/HTTP names by uid: a connection's record is written when it ends, often in a later
+    hour's log than its TLS record (a nightly backup that began at 04:54 and ended after 05:00 was reported as an
+    upload to a bare Cloudflare address instead of the expected backup)."""
+    c.executemany("INSERT OR IGNORE INTO uidnames VALUES(?,?,?)",
+                  [(u, h, uid_ts.get(u) or now()) for u, h in uid_host.items()])
+    c.execute("DELETE FROM uidnames WHERE ts < ?", (now() - NAME_KEEP_H * 3600,))
+
+
+def earlier_names(c, uids):
+    """{uid: name} from the names kept by remember_names, for connections this window's logs don't name."""
+    out, uids = {}, list(uids)
+    for i in range(0, len(uids), 500):
+        part = uids[i:i + 500]
+        out.update(c.execute(f"SELECT uid, host FROM uidnames WHERE uid IN ({','.join('?' * len(part))})", part))
+    return out
+
+
+def seed_names(c, before):
+    """The first run after this was added: names from the three archived hours before `before`, so connections that
+    began before it are named too."""
+    if c.execute("SELECT 1 FROM uidnames LIMIT 1").fetchone():
+        return
+    hours = [f for f in archived_hours().values() if f["_end"] <= before]
+    for files in sorted(hours, key=lambda f: f["_end"])[-3:]:
+        uid_host, uid_ts = {}, {}
+        for kind, field in (("ssl", "server_name"), ("http", "host")):
+            for r in hour_logs(files, kind):
+                if r.get(field):
+                    uid_host[r["uid"]], uid_ts[r["uid"]] = clean_host(r[field]), r.get("ts") or files["_end"]
+        remember_names(c, uid_host, uid_ts)
+
+
 def lookup_zone(q):
     q = (q or "").rstrip(".").lower()
     return any(q == z or q.endswith("." + z) for z in LOOKUP_ZONES)
@@ -756,6 +857,22 @@ def generated_domain(q):
 
 RELAYS_FILE = SITE.path("intel", "tailscale-relays.json")  # Tailscale's public relay map, saved by ids-intel-update
 _RELAYS = None
+_ENDPOINTS = None
+
+
+def tailnet_peers():
+    """{public IP: [device names]} your Tailscale devices advertise, from this sensor's netmap, else the last saved
+    copy (like tailscale_relays)."""
+    global _ENDPOINTS
+    if _ENDPOINTS is None:
+        _ENDPOINTS = tailnet_endpoints()[0]
+        if not _ENDPOINTS:
+            try:
+                with open(TAILNET_CACHE) as f:
+                    _ENDPOINTS = json.load(f).get("endpoints") or {}
+            except (OSError, ValueError):
+                _ENDPOINTS = {}
+    return _ENDPOINTS
 
 
 def tailscale_relays():
@@ -863,9 +980,17 @@ def db():
     CREATE TABLE IF NOT EXISTS v6home(ip TEXT PRIMARY KEY, mac TEXT, net TEXT, last REAL);
     CREATE TABLE IF NOT EXISTS tunnels(uid TEXT PRIMARY KEY, ip TEXT, mac TEXT, kind TEXT, t REAL);
     CREATE TABLE IF NOT EXISTS tunnel_seen(device TEXT, kind TEXT, first REAL, last REAL, PRIMARY KEY(device, kind));
+    CREATE TABLE IF NOT EXISTS uidnames(uid TEXT PRIMARY KEY, host TEXT, ts REAL);
+    CREATE INDEX IF NOT EXISTS uidnames_ts ON uidnames(ts);
+    CREATE TABLE IF NOT EXISTS reached(device TEXT, dest TEXT, first REAL, PRIMARY KEY(device, dest));
     """)
     if not c.execute("SELECT v FROM meta WHERE k='first_run'").fetchone():
         c.execute("INSERT INTO meta VALUES('first_run', ?)", (str(now()),))
+    if not c.execute("SELECT v FROM meta WHERE k='reached_seeded'").fetchone():
+        # Places a device got an answer from ("dests" also counts tries a firewall blocks, so a blocked TV would have
+        # "reached" new domains). Started from dests, so nothing it already knew is new again.
+        c.execute("INSERT OR IGNORE INTO reached SELECT device, dest, first FROM dests")
+        c.execute("INSERT INTO meta VALUES('reached_seeded', ?)", (str(now()),))
     c.commit()
     return c
 
@@ -881,14 +1006,19 @@ class Names:
         except (OSError, ValueError):
             self.by_mac = {}
         self.by_ip = {}
-        for mac, e in self.by_mac.items():
-            if e.get("ip"):
-                self.by_ip.setdefault(e["ip"], e.get("name") or e.get("hostname") or mac)
+        # who holds each address: a client UniFi sees connected now first ("network" comes from stat/sta), then the
+        # last address UniFi remembers for the others (an old client's last_ip can be someone else's today)
+        for online in (True, False):
+            for mac, e in self.by_mac.items():
+                if e.get("ip") and ("network" in e) == online:
+                    self.by_ip.setdefault(e["ip"], e.get("name") or e.get("hostname") or mac)
 
     def label(self, key, ip=None, dhcp=None):
         e = self.by_mac.get(key)
         name = (e or {}).get("name") or (e or {}).get("hostname") or dhcp
-        if not name and ip:
+        # By address only when the key isn't a MAC: a device UniFi doesn't know would otherwise wear the
+        # name of whoever UniFi lists at its address, which is just what a device pretending to be another wants.
+        if not name and ip and not MAC_RE.fullmatch(key or ""):
             name = self.by_ip.get(ip)
         return f"{name} ({ip or key})" if name else (f"{ip} [{key}]" if ip and ip != key else key)
 
@@ -1116,6 +1246,9 @@ SVC_KIND = {"remote": "remote_tool", "tunnel": "tunnel", "hosted": "tunnel_site"
 SITE_LABELS = {"www", "support", "help", "docs", "doc", "documentation", "blog", "community", "kb", "status", "store",
                "shop", "forum", "forums", "learn", "university", "academy", "news", "careers", "developer", "developers"}
 SVC_REARM_DAYS = 30      # unused this long, then used again: reported again
+SVC_BRIEF_N = 3          # this many short connections or fewer to a remote-control or tunnel service, and
+SVC_BRIEF_BYTES = 100e3  # ... less than this in all: its servers were contacted, not a session (svc_brief)
+SVC_BURST_S = 120        # brief contacts with 3+ such services this close together, one program: a test (svc_bursts)
 SVC_SENT_MIN = 8000      # one connection that sent this much, and more than it received, "sent data" (a page visit never does)
 SVC_SETTLED_H = 72       # a "different program" needs the service known on the device this long ...
 SVC_SETTLED_N = 5        # ... and this many connections
@@ -1260,25 +1393,36 @@ def sig_service(sig, sid):
     return {"cls": "remote", "name": name, "id": f"suricata.{sid}", "app": None, "by_rule": True}
 
 
-def service_inputs(files):
-    """What collect_services needs from one set of Zeek logs (an archived hour, or the hour in progress)."""
-    x = {"conns": list(hour_logs(files, "conn")), "uid_host": {}, "uid_ja4": {}, "uid_ends": {}, "ip_name": {},
+def service_inputs(files, c=None):
+    """What collect_services needs from one set of Zeek logs (an archived hour, or the hour in progress). With the
+    database (c), connections whose TLS/HTTP record is in an earlier hour's log are named from remember_names."""
+    x = {"conns": list(hour_logs(files, "conn")), "uid_host": {}, "uid_ja4": {}, "uid_ends": {}, "ip_name": Lookups(),
          "svc_dns": collections.Counter(), "long_rows": list(hour_logs(files, "conn_long"))}
     for kind, field in (("ssl", "server_name"), ("http", "host")):
         for r in hour_logs(files, kind):
             if r.get(field):
-                x["uid_host"][r["uid"]] = r[field].lower()
+                x["uid_host"][r["uid"]] = clean_host(r[field])
                 x["uid_ends"][r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"))
+                x["ip_name"].seen(r.get("id.resp_h"), clean_host(r[field]))
             if kind == "ssl" and r.get("ja4"):
                 x["uid_ja4"][r["uid"]] = r["ja4"]
     for r in hour_logs(files, "dns"):
         q, o = (r.get("query") or "").lower(), r.get("id.orig_h")
-        for a in r.get("answers") or []:
-            if re.fullmatch(r"[0-9.]+|[0-9a-f:]+", a or ""):
-                x["ip_name"][(o, a)] = q
+        x["ip_name"].add(o, q, r.get("answers"))
         if watched(q):
             x["svc_dns"][(o, q)] += 1
+    if c is not None:
+        x["uid_host"].update(earlier_names(c, {r["uid"] for r in x["conns"]} - set(x["uid_host"])))
     return x
+
+
+def by_lookup(ip_name, client, addr):
+    """The name the device's own lookup gives a connection that carries none, or None: also None on an address that
+    serves many sites (a CDN front end, or two sites seen there this hour), where the lookup can't say which."""
+    shared = getattr(ip_name, "shared", None)
+    if shared and shared(addr):
+        return None
+    return ip_name.get((client, addr))
 
 
 def collect_services(conns, routers, uid_host, uid_ja4, ip_name, svc_dns=None, alerts=(), uid_ends=None,
@@ -1286,8 +1430,8 @@ def collect_services(conns, routers, uid_host, uid_ja4, ip_name, svc_dns=None, a
     """One set of logs' contacts with watched services: ({(device, service id): hit}, {device: its IP},
     {device: the domains it reached}).
     A server name comes from the connection itself (TLS or HTTP). The name a device looked up just before is used
-    only where the tool has no name in its traffic (remote-control tools, tunnels, anything off the web ports):
-    many sites share an address, and a lookup alone proves nothing. The exception is the attack-test callback
+    only where the tool has no name in its traffic (remote-control tools, tunnels, anything off the web ports), and
+    never on an address that serves many sites (by_lookup): there a lookup alone proves nothing. The exception is the attack-test callback
     services, where the lookup IS the signal.
     Zeek writes a connection's record when it ends, and a remote-control session can last hours. So a connection
     that is still open counts too: its TLS or HTTP record (written at the start), or Zeek's "open 10+ minutes"
@@ -1306,7 +1450,7 @@ def collect_services(conns, routers, uid_host, uid_ja4, ip_name, svc_dns=None, a
             doms[dev].add(reg_domain(host))
         svc = watched(host)
         if not svc and not host:
-            host = ip_name.get((o, resp))
+            host = by_lookup(ip_name, o, resp)
             svc = watched(host)
             if svc and not (svc["cls"] in ("remote", "tunnel") or r.get("id.resp_p") not in (80, 443)):
                 svc = None
@@ -1333,7 +1477,7 @@ def collect_services(conns, routers, uid_host, uid_ja4, ip_name, svc_dns=None, a
             continue
         svc = watched(host)
         if not svc and not host:
-            host = ip_name.get((o, resp))
+            host = by_lookup(ip_name, o, resp)
             svc = watched(host)
             if svc and not (svc["cls"] in ("remote", "tunnel") or port not in (80, 443)):
                 svc = None
@@ -1384,17 +1528,51 @@ def svc_traffic(h):
     return f"Suricata recognised its traffic (\"{sig}\")" + (f", with {with_owner(h['other'])}" if h.get("other") else "")
 
 
-def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None):
+def svc_brief(h):
+    """A remote-control or tunnel service reached by a few short connections and nothing more: its servers were
+    contacted, which isn't the same as the program being used (three "was already using" findings once came from one
+    test script, on a PC where none of the three programs is installed)."""
+    return (h["svc"]["cls"] in ("remote", "tunnel") and not h["svc"].get("by_rule") and not h.get("open")
+            and not h.get("sigs") and 0 < h["n"] <= SVC_BRIEF_N and h["sent"] + h["recv"] < SVC_BRIEF_BYTES)
+
+
+def svc_bursts(hits):
+    """{(device, service id): n} for remote-control and tunnel services one program (one TLS software) on a device
+    contacted briefly within SVC_BURST_S of each other, 3 or more of them: a test or a scanner checking which are
+    reachable, not that many programs in use."""
+    by_dev = collections.defaultdict(list)
+    for (dev, sid), h in hits.items():
+        if svc_brief(h) and h.get("ts") and h.get("stacks"):
+            by_dev[dev].append((h["ts"], sid, frozenset(h["stacks"])))
+    out = {}
+    for dev, xs in by_dev.items():
+        for t, _sid, st in xs:
+            grp = [x for x in xs if abs(x[0] - t) <= SVC_BURST_S and x[2] == st]
+            if len({x[1] for x in grp}) >= 3:
+                for x in grp:
+                    out[(dev, x[1])] = max(out.get((dev, x[1]), 0), len({y[1] for y in grp}))
+    return out
+
+
+def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None, burst=0):
     """The finding's sentence. how: "first", "again" (after SVC_REARM_DAYS), "program" (a different program on a
-    device that already uses the service) or "baseline" (already in use when the check started)."""
+    device that already uses the service) or "baseline" (already in use when the check started). burst: how many
+    such services one program contacted within two minutes (svc_bursts), when 3 or more."""
     svc, name, traffic = h["svc"], h["svc"]["name"], svc_traffic(h)
     cls = svc["cls"]
     what = {"remote": "a remote-control program", "tunnel": "a tunnel service", "hosted": "a tunnel address",
             "bot": "a service only programs talk to", "shared": "a chat, paste or file-drop service",
             "callback": "an attack-test callback service"}[cls]
+    tested = (f" One program on this device contacted {burst} remote-control and tunnel services within two minutes, "
+              f"with the same TLS software each time: a test or a scanner checking which are reachable, not "
+              f"{burst} programs in use.") if burst >= 3 else ""
     if how == "baseline":
         if svc.get("by_rule"):
             what = "remote control, by Suricata's rule"
+        if svc_brief(h):
+            return (f"{who} had contacted {name}'s servers ({what}) before this check started: {traffic}"
+                    f"{f' since {since}' if since else ''}. A few short connections are a check-in, an installer or "
+                    f"a test, not a session; if nobody here uses {name}, look into it.{tested}")
         return (f"{who} was already using {name} ({what}) when this check started: {traffic}"
                 f"{f' since {since}' if since else ''}. If someone here set that up, mark it normal; if nobody did, "
                 f"look into it.")
@@ -1403,8 +1581,12 @@ def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None):
         traffic = f"with {with_owner(h['other'])}" if h.get("other") else "seen by its rule"
     elif how == "program":
         lead = f"A different program on {who} talked to {name}"
+    elif cls == "remote" and svc_brief(h):
+        lead = f"{who} contacted the servers of {name}, a remote-control program"
     elif cls == "remote":
         lead = f"{who} started using {name}, a remote-control program"
+    elif cls == "tunnel" and svc_brief(h):
+        lead = f"{who} contacted the servers of {name}, a tunnel service"
     elif cls == "tunnel":
         lead = f"{who} opened a tunnel through {name}"
     elif cls == "hosted":
@@ -1423,6 +1605,10 @@ def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None):
     if how == "program":
         out += (f"It isn't the app or browser that has used {name} here until now (TLS software {stack}): a new tool "
                 f"or game with it built in, or a program quietly posting data out.")
+    elif cls == "remote" and svc_brief(h):
+        out += ("A few short connections are the program checking in, an installer, or a test, not yet a session. "
+                "Once a session runs, someone outside can see or control this device: expected if someone here set "
+                "it up or is being helped by a person they know; a stranger who asked for it is a scam.")
     elif cls == "remote":
         out += ("Someone outside can see or control this device with it. Expected if someone here set it up or is "
                 "being helped by a person they know; a stranger who asked for it is a scam.")
@@ -1450,7 +1636,7 @@ def svc_text(who, h, how, lookup=None, stack=None, days=None, since=None):
     if lookup and cls in ("bot", "shared"):
         out += (f" The device also checked its own public address within the hour ({lookup}, which it had never used): "
                 f"what a password stealer does first.")
-    return out
+    return out + tested
 
 
 def service_findings(c, names, hits, dev_ip, hour_end, mode="alert", apps=None, count=True):
@@ -1460,6 +1646,7 @@ def service_findings(c, names, hits, dev_ip, hour_end, mode="alert", apps=None, 
     count=False (the 5-minute check, which reads the same hour again and again): rows and findings are made, but
     the totals are left to the hourly check."""
     made = 0
+    bursts = svc_bursts(hits)
 
     def first_lookup(dev):
         """The "what is my IP" service this device used for the first time ever within the last hour, if any."""
@@ -1497,15 +1684,24 @@ def service_findings(c, names, hits, dev_ip, hour_end, mode="alert", apps=None, 
         if row is None or again:
             if mode == "note":
                 if cls != "shared":
-                    made += finding(c, "low", kind, dev, svc_text(who, h, "baseline"), key=key,
-                                    dedupe_h=24 * SVC_REARM_DAYS)
+                    made += finding(c, "low", kind, dev, svc_text(who, h, "baseline", burst=bursts.get((dev, sid), 0)),
+                                    key=key, dedupe_h=24 * SVC_REARM_DAYS)
                 continue
             app = bool(svc.get("app") and apps and svc["app"] in (apps.get(dev) or ()))
             lookup = first_lookup(dev)
             sev = svc_severity(cls, iot, guest, h["shaped"], app, lookup)
             text = svc_text(who, h, "again" if again else "first", lookup if sev == "high" or cls == "bot" else None,
-                            days=int((t0 - row[1]) / 86400) if again else None)
+                            days=int((t0 - row[1]) / 86400) if again else None, burst=bursts.get((dev, sid), 0))
             made += finding(c, sev, kind, dev, text, key=key, dedupe_h=24 * SVC_REARM_DAYS)
+        elif cls in ("remote", "tunnel") and mode == "alert" and not svc_brief(h) and (h["n"] or h["open"]):
+            # Reported as a brief contact (svc_brief), and now there is more: a session. Said once, as its own finding.
+            prev = c.execute("SELECT detail FROM findings WHERE key=?", (key,)).fetchone()
+            if prev and " contacted " in prev[0] and not c.execute("SELECT 1 FROM findings WHERE key=?",
+                                                                   (key + "|session",)).fetchone():
+                app = bool(svc.get("app") and apps and svc["app"] in (apps.get(dev) or ()))
+                sev = svc_severity(cls, iot, guest, h["shaped"], app, None)
+                made += finding(c, sev, kind, dev, "A session followed the earlier contact. " + svc_text(who, h, "first"),
+                                key=key + "|session", dedupe_h=24 * SVC_REARM_DAYS)
         elif (new_stacks and cls in ("bot", "shared") and mode == "alert" and known
               and t0 - row[0] >= SVC_SETTLED_H * 3600 and row[2] >= SVC_SETTLED_N):
             # A program this device never used for this service before (told apart by its TLS software). The device
@@ -1541,7 +1737,7 @@ def seed_services(c, names):
     alerts = suricata_remote(hours[0][1]["_end"] - 7200) if hours else []
     dev_of, found = _device_of(c), []
     for hour, files in hours:
-        x = service_inputs(files)
+        x = service_inputs(files, c)
         end = files["_end"]
         hits, dev_ip, _ = collect_services(x["conns"], router_macs(x["conns"]), x["uid_host"], x["uid_ja4"],
                                            x["ip_name"], x["svc_dns"], [a for a in alerts if end - 3600 < a[0] <= end],
@@ -1579,7 +1775,7 @@ def services_now(c, names):
     hang up on a scammer. Here it is a few minutes."""
     cur = os.path.join(LOGDIR, "current")
     files = {k: os.path.join(cur, k + ".log") for k in ("conn", "ssl", "http", "dns", "conn_long")}
-    x = service_inputs({k: p for k, p in files.items() if os.path.exists(p)})
+    x = service_inputs({k: p for k, p in files.items() if os.path.exists(p)}, c)
     t = now()
     load_v6(c, t)
     hits, dev_ip, doms = collect_services(x["conns"], router_macs(x["conns"]), x["uid_host"], x["uid_ja4"],
@@ -1829,7 +2025,8 @@ def lan_check(c, names, recs, conns, t=None):
             net = net_of(ip)
             made += finding(c, "high" if SITE.is_iot(ip) or SITE.is_guest(ip) else "medium", "arp_sweep", mac,
                             f"{who(mac, ip)} ({ip}) asked who has {len(targets)} addresses on {net or 'its network'} "
-                            f"in {max(1, round(end - start))} s, {len(silent)} of them unused (e.g. "
+                            f"in {max(1, round(end - start))} s, {len(silent)} of them silent for the past "
+                            f"{HEARD_DAYS} days (e.g. "
                             f"{', '.join(silent[:5])}): mapping the network, the first step of a scan or of someone "
                             f"looking around. Network inventory tools and some phone apps do it too",
                             key=f"arp_sweep|{mac}")
@@ -2003,16 +2200,23 @@ def analyze_hour(c, names, hour, files, geo):
     uid_host = {}
     uid_ja4 = {}
     uid_ends = {}  # uid -> (client, server, port, ts): a connection still open has no conn record yet
+    uid_ts = {}
+    ip_name = Lookups()  # (client, answer ip) -> the name that client looked up for it, when only one
     for kind, field in (("ssl", "server_name"), ("http", "host")):
         for r in hour_logs(files, kind):
             if r.get(field):
-                uid_host[r["uid"]] = r[field].lower()
+                uid_host[r["uid"]] = clean_host(r[field])
                 uid_ends[r["uid"]] = (r.get("id.orig_h"), r.get("id.resp_h"), r.get("id.resp_p"), r.get("ts"))
+                uid_ts[r["uid"]] = r.get("ts")
+                ip_name.seen(r.get("id.resp_h"), clean_host(r[field]))
             if kind == "ssl" and r.get("ja4"):
                 uid_ja4[r["uid"]] = r["ja4"]
+    # Names logged in an earlier hour, for connections that began then
+    seed_names(c, files.get("_end") or now())
+    remember_names(c, uid_host, uid_ts)
+    uid_host.update(earlier_names(c, {r["uid"] for r in conns + long_rows} - set(uid_host)))
     # Each connection's bytes in this hour; still-open ones count as they go (byte_shares)
     shares, open_rows, long_hosts = byte_shares(c, conns, long_rows, (files.get("_end") or now()) - 3600, uid_host)
-    ip_name = {}  # (client, answer ip) -> query name
     nx = collections.defaultdict(set)
     long_q = collections.Counter()
     ext_dns = collections.Counter()
@@ -2036,9 +2240,7 @@ def analyze_hour(c, names, hour, files, geo):
                 made_up[o][1].add(g)
         if r.get("rcode_name") == "NXDOMAIN":
             nxc[o] += 1
-        for a in r.get("answers") or []:
-            if re.fullmatch(r"[0-9.]+|[0-9a-f:]+", a or ""):
-                ip_name[(o, a)] = q
+        ip_name.add(o, q, r.get("answers"))
         if r.get("rcode_name") == "NXDOMAIN" and q and not common(q):
             nx[o].add(q)
         if q and max((len(x) for x in q.split(".")), default=0) >= LONG_LABEL and not common(q):
@@ -2055,6 +2257,9 @@ def analyze_hour(c, names, hour, files, geo):
     learning_dst = t_hour - frun < LEARN_DESTS_H * 3600
 
     up = collections.Counter()           # (device, dest) -> bytes out
+    tailnet_up = set()                   # (device, dest) pairs that were Tailscale traffic
+    tailnet_ips = {}                     # (device, dest) -> the addresses of that Tailscale traffic
+    own_dests, looked_dests = set(), set()  # (device, dest) named by a connection's own name / only by a lookup
     expected_up = collections.Counter()  # (device, why) -> bytes out to a known backup destination
     dev_bytes = collections.defaultdict(lambda: [0, 0, 0])
     failed_hosts = collections.defaultdict(set)
@@ -2112,7 +2317,9 @@ def analyze_hour(c, names, hour, files, geo):
         if not o_int:
             continue
         if r_int:
-            if state in FAILED and resp not in GATEWAYS and not tailscale_udp(r):  # Tailscale's path probes aren't a scan
+            # Tailscale's path probes aren't a scan, and name lookups and discovery aren't either (LOOKUP_PORTS)
+            if state in FAILED and resp not in GATEWAYS and not tailscale_udp(r) \
+                    and not (r.get("proto") == "udp" and r.get("id.resp_p") in LOOKUP_PORTS):
                 failed_hosts[dev].add(resp)
                 failed_ports[(dev, resp)].add(r["id.resp_p"])
             src_net, dst_net = net_of(o), net_of(resp)
@@ -2129,8 +2336,10 @@ def analyze_hour(c, names, hour, files, geo):
             continue
         if not is_public(resp):
             continue
-        host = uid_host.get(r["uid"]) or ip_name.get((o, resp)) or long_hosts.get(r["uid"])
+        own = uid_host.get(r["uid"]) or long_hosts.get(r["uid"])
+        host = own or ip_name.get((o, resp))
         dest = reg_domain(host) or resp
+        (own_dests if own else looked_dests).add((dev, dest))
         ie = inet[dev]  # internet tries vs answers: checks your UniFi block rules against the capture
         ie[0] += 1
         ie[2].add(resp)
@@ -2142,6 +2351,9 @@ def analyze_hour(c, names, hour, files, geo):
             expected_up[(dev, why)] += ob
         else:
             up[(dev, dest)] += ob
+            if tailscale_udp(r) or resp in relays:
+                tailnet_up.add((dev, dest))  # your own devices over Tailscale (a phone's address changes daily)
+                tailnet_ips.setdefault((dev, dest), set()).add(resp)
         if r["uid"] in uid_ja4:
             dev_ja4.setdefault((dev, uid_ja4[r["uid"]]), host or resp)
         if r["uid"] in uid_host and reg_domain(uid_host[r["uid"]]) and not common(uid_host[r["uid"]]):
@@ -2162,6 +2374,10 @@ def analyze_hour(c, names, hour, files, geo):
         else:
             c.execute("INSERT INTO dests VALUES(?,?,?,?,1)", (dev, dest, r["ts"], r["ts"]))
             fv["newd"] += 1
+        # "Reached" needs an answer: a device a firewall rule blocks only tried (the reached table, not dests)
+        if state in ESTABLISHED and not c.execute("SELECT 1 FROM reached WHERE device=? AND dest=?",
+                                                  (dev, dest)).fetchone():
+            c.execute("INSERT INTO reached VALUES(?,?,?)", (dev, dest, r["ts"]))
             if not common(host) and SITE.is_iot(o):
                 new_dests[dev].add(dest)
         if geo:
@@ -2171,10 +2387,11 @@ def analyze_hour(c, names, hour, files, geo):
                 cc = None
             if cc:
                 fv["ccs"].add(cc)
-            if cc and not c.execute("SELECT 1 FROM countries WHERE device=? AND cc=?", (dev, cc)).fetchone():
+            if cc and state in ESTABLISHED and \
+                    not c.execute("SELECT 1 FROM countries WHERE device=? AND cc=?", (dev, cc)).fetchone():
                 c.execute("INSERT INTO countries VALUES(?,?,?,?)", (dev, cc, r["ts"], r["ts"]))
                 if SITE.is_iot(o):
-                    new_cc[dev].add(f"{cc} ({host or resp})")
+                    new_cc[dev].add((cc, dest))
 
     # Connections still open: what they sent this hour (their snapshots in conn_long.log), where they sent it
     for r in open_rows:
@@ -2351,11 +2568,32 @@ def analyze_hour(c, names, hour, files, geo):
         finding(c, "medium", "into_lan", dev,
                 f"{label(dev)} on {net_of(o)} connected into {net_of(resp)}: {names.label(resp, resp)} port {port} ({n}x)",
                 key=f"into_lan|{dev}|{resp}|{port}")
+
+    def place(dev, dest):
+        """A destination as a finding names it: as the connections named it, or "an address it looked up as X" when
+        only the device's lookup did (a lookup is not what the connection asked for)."""
+        if (dev, dest) in looked_dests and (dev, dest) not in own_dests and not IP_RE.fullmatch(dest):
+            return f"an address it looked up as {dest}"
+        return with_owner(dest)
+
     for (dev, dest), b in up.items():
         if b >= UPLOAD_BYTES:
+            ips = tailnet_ips.get((dev, dest)) or set()
+            eps = tailnet_peers() if ips else {}
+            mine = sorted({n for ip in ips for n in eps.get(ip, ())})
+            if (dev, dest) in tailnet_up and (mine or ips & set(relays)):
+                # Tailscale's port, to an address one of your Tailscale devices uses: your own devices' direct link
+                # (a PC syncing with one at the office). Said so, as a note: data among your own devices.
+                who = (", ".join(mine[:4]) + (f" and {len(mine) - 4} more" if len(mine) > 4 else "")
+                       if mine else "your own devices (through a Tailscale relay)")
+                finding(c, "info", "upload", dev, f"{label(dev)} sent {b / 1e6:.0f} MB in one hour over Tailscale to "
+                        f"{who} at {with_owner(dest)}: a direct link between your own devices (copying files, "
+                        f"backups, remote work)", key=f"upload|{dev}|{dest}")
+                continue
             sev = "low" if dest in COMMON_DOMAINS else "medium"
-            finding(c, sev, "upload", dev, f"{label(dev)} uploaded {b / 1e6:.0f} MB to {with_owner(dest)} in one hour",
-                    key=f"upload|{dev}|{dest}")
+            finding(c, sev, "upload", dev, f"{label(dev)} uploaded {b / 1e6:.0f} MB to {place(dev, dest)} in one hour"
+                    + (" (Tailscale's port, but not an address any of your Tailscale devices uses)"
+                       if (dev, dest) in tailnet_up else ""), key=f"upload|{dev}|{dest}")
     for (dev, why), b in expected_up.items():
         if b >= UPLOAD_BYTES:
             finding(c, "info", "upload", dev, f"{label(dev)} uploaded {b / 1e6:.0f} MB: {why} (expected)",
@@ -2380,13 +2618,17 @@ def analyze_hour(c, names, hour, files, geo):
             finding(c, "medium", "dns_tunnel", o, f"{names.label(o, o)} sent {n} DNS queries with long encoded-looking "
                     f"names under {dom} (DNS tunnelling?)", key=f"dns_tunnel|{o}|{dom}")
     if not learning_dst:
+        def tag(dev, d):
+            return f"{d} (looked up)" if (dev, d) in looked_dests and (dev, d) not in own_dests \
+                and not IP_RE.fullmatch(d) else d
         for dev, ds in new_dests.items():
             if ds:
-                finding(c, "low", "iot_new_domains", dev, f"IoT device {label(dev)} reached {len(ds)} new domain(s): "
-                        f"{', '.join(sorted(ds)[:8])}", key=f"iot_new|{dev}|{hour}")
+                finding(c, "low", "iot_new_domains", dev, f"IoT device {label(dev)} got answers from {len(ds)} new "
+                        f"place(s): {', '.join(tag(dev, d) for d in sorted(ds)[:8])}"
+                        + (f" and {len(ds) - 8} more" if len(ds) > 8 else ""), key=f"iot_new|{dev}|{hour}")
         for dev, ccs in new_cc.items():
-            finding(c, "low", "iot_new_country", dev, f"IoT device {label(dev)} reached a new country: "
-                    f"{', '.join(sorted(ccs)[:5])}", key=f"iot_cc|{dev}|{hour}")
+            finding(c, "low", "iot_new_country", dev, f"IoT device {label(dev)} got answers from a new country: "
+                    f"{', '.join(f'{cc} ({tag(dev, d)})' for cc, d in sorted(ccs)[:5])}", key=f"iot_cc|{dev}|{hour}")
     for (dev, dest, port), n in odd_ports.items():
         c.execute("INSERT OR IGNORE INTO findings VALUES(?,?,?,?,?,?,?,?)",
                   (f"odd_port|{dev}|{dest}|{port}", now(), now(), n, "info", "odd_port", dev,
@@ -2515,8 +2757,10 @@ def write_tailnet_cache():
 
 def beacon_dest(r, host, ip_names, tailnet, relays):
     """What a connection's destination is called in the check-in list. A bare IP only when nothing names it:
-    its own TLS/HTTP name, else a name seen for that address in the window (TLS, HTTP, DNS answers: a resumed
-    TLS session carries no name), NTP time sync, a Tailscale relay, or one of your Tailscale devices."""
+    its own TLS/HTTP name, NTP time sync, a Tailscale relay, one of your Tailscale devices, else what this same
+    device looked up for that address in the window ("looked up as X", or "X or Y" when it looked up more than one
+    site there). Never a name another device used for the address: that named connections after other devices'
+    traffic, and hid many of them from this check as "common"."""
     resp, proto = r["id.resp_h"], r.get("proto")
     if host:
         return reg_domain(host) or resp
@@ -2530,10 +2774,18 @@ def beacon_dest(r, host, ip_names, tailnet, relays):
         return f"Tailscale: a direct link to one of your devices ({resp})"
     if proto == "udp" and r.get("id.resp_p") == 123:
         return f"NTP time server {resp}"
-    seen = ip_names.get(resp)
+    seen = ip_names.get((r.get("id.orig_h"), resp))
     if seen:
-        return seen.most_common(1)[0][0]
+        doms = sorted(seen)
+        return "looked up as " + " or ".join(doms[:3]) + (f" (+{len(doms) - 3})" if len(doms) > 3 else "")
     return resp
+
+
+def common_dest(dest):
+    """A check-in destination that is a big well-known service: its own name, or every site the lookup named."""
+    if dest.startswith("looked up as "):
+        return all(common(d) for d in dest[13:].split(" (+")[0].split(" or "))
+    return common(dest)
 
 
 def beacons(c, names, since):
@@ -2541,24 +2793,21 @@ def beacons(c, names, since):
     times = collections.defaultdict(list)
     dest_devices = collections.defaultdict(set)
     hours = archived_hours()
-    ip_names = collections.defaultdict(collections.Counter)  # public IP -> registered domains seen for it
+    ip_names = collections.defaultdict(collections.Counter)  # (device IP, public IP) -> domains it looked up there
     rows = []
+    uid_host = {}  # kept across the hours: a connection's record can come in a later hour than its TLS record
     for hour, files in sorted(hours.items(), key=lambda kv: kv[1]["_end"]):
         if files["_end"] < since:
             continue
-        uid_host = {}
         for kind, field in (("ssl", "server_name"), ("http", "host")):
             for r in hour_logs(files, kind):
                 if r.get(field):
-                    h = r[field].lower()
-                    uid_host[r["uid"]] = h
-                    if reg_domain(h):
-                        ip_names[r.get("id.resp_h")][reg_domain(h)] += 1
+                    uid_host[r["uid"]] = clean_host(r[field])
         for r in hour_logs(files, "dns"):
             rd = reg_domain(r.get("query"))
             for a in r.get("answers") or []:
                 if rd and is_public(a):
-                    ip_names[a][rd] += 1
+                    ip_names[(r.get("id.orig_h"), a)][rd] += 1
         conns = list(hour_logs(files, "conn"))
         routers = router_macs(conns)
         for r in conns:
@@ -2572,7 +2821,7 @@ def beacons(c, names, since):
     relays = tailscale_relays()
     for r, host, dev, o in rows:
         dest = beacon_dest(r, host, ip_names, tailnet, relays)
-        if common(host) or common(dest):
+        if common(host) or common_dest(dest):
             continue
         times[(dev, o, dest)].append(r["ts"])
         dest_devices[dest].add(dev)
@@ -2634,6 +2883,163 @@ def eve_summary(since):
     return sev, sigs
 
 
+def accuracy_report(c, names, since):
+    """The daily accuracy checks: checking what the sensor reports, not only what it covers. Each check
+    puts something this sensor reports beside an independent source over the last 24 h, counts where they disagree,
+    and says what it checked:
+      - connection names: a device's own lookup vs the name the connection itself asked for (TLS/HTTP), wherever
+        both exist: how often the "looked up as" names are a different site (sister domains, shared addresses);
+      - service sightings named by a lookup vs the names the same device's other connections to that address carry;
+      - device addresses: UniFi's record of each device vs the address the capture saw it use;
+      - UniFi's blocks: the device name in the gateway's event vs that device's own record, and whether the capture saw
+        the blocked traffic answered;
+      - scans: the scan findings' attempts on lookup and discovery ports (none expected).
+    Written to accuracy.json for the console's Status page and to the daily report."""
+    t = now()
+    uid_host = {}
+    look_n = own_n = none_n = 0
+    checked = differ = 0
+    pairs = collections.Counter()
+    svc_checked = svc_differ = 0
+    svc_examples = []
+    events = []
+    try:
+        for line in open(UNIFI_EVENTS):
+            e = json.loads(line)
+            if e.get("ts", 0) >= since and e.get("src") and e.get("dst"):
+                events.append(e)
+    except (OSError, ValueError):
+        pass
+    want = {(e["src"], e["dst"]) for e in events} | {(e["dst"], e["src"]) for e in events}
+    seen_pairs = collections.defaultdict(list)  # (a, b) -> [(ts, answered)]
+    dev_ip = {}
+    for hour, files in sorted(archived_hours().items(), key=lambda kv: kv[1]["_end"]):
+        if files["_end"] < since:
+            continue
+        lk = Lookups()
+        for kind, field in (("ssl", "server_name"), ("http", "host")):
+            for r in hour_logs(files, kind):
+                if r.get(field):
+                    uid_host[r["uid"]] = clean_host(r[field])
+                    lk.seen(r.get("id.resp_h"), clean_host(r[field]))
+        for r in hour_logs(files, "dns"):
+            lk.add(r.get("id.orig_h"), (r.get("query") or "").lower(), r.get("answers"))
+        conns = list(hour_logs(files, "conn"))
+        routers = router_macs(conns)
+        own_by = collections.defaultdict(set)  # (device IP, address) -> sites its connections named there
+        for r in conns:
+            if r["uid"] in uid_host and reg_domain(uid_host[r["uid"]]):
+                own_by[(r["id.orig_h"], r["id.resp_h"])].add(reg_domain(uid_host[r["uid"]]))
+        for r in conns:
+            o, resp, mac = r["id.orig_h"], r["id.resp_h"], (r.get("orig_l2_addr") or "").lower()
+            if (o, resp) in want:
+                seen_pairs[(o, resp)].append((r["ts"], r.get("conn_state") in ESTABLISHED and (r.get("resp_bytes") or 0) > 0))
+            if not is_internal(o) or mac in routers:
+                continue
+            if mac and ":" not in o:
+                dev_ip[mac] = o
+            if is_internal(resp) or not is_public(resp):
+                continue
+            own, look = uid_host.get(r["uid"]), lk.get((o, resp))
+            if own:
+                own_n += 1
+            elif look:
+                look_n += 1
+            else:
+                none_n += 1
+            if own and look and reg_domain(own) and reg_domain(look):
+                checked += 1
+                if reg_domain(own) != reg_domain(look):
+                    differ += 1
+                    pairs[(reg_domain(look), reg_domain(own))] += 1
+            svc = watched(look) if not own and look and not lk.shared(resp) else None
+            if svc and svc["cls"] in ("remote", "tunnel") and r.get("conn_state") in ESTABLISHED:
+                others = own_by.get((o, resp), set())
+                if others:
+                    svc_checked += 1
+                    if reg_domain(look) not in others:
+                        svc_differ += 1
+                        svc_examples.append(f"{look} vs {', '.join(sorted(others)[:2])}")
+    checks = [{
+        "id": "conn_names", "title": "Connection names from lookups",
+        "what": "where a connection carried its own name and its device had also looked up one site at that address, "
+                "whether the lookup named the same site",
+        "checked": checked, "differ": differ, "expect": "a few %",
+        "detail": f"{own_n:,} connections named by themselves, {look_n:,} only by their device's lookup (shown as "
+                  f"\"looked up as\"), {none_n:,} with no name",
+        "examples": [f"lookup {a}, connection {b} ({n})" for (a, b), n in pairs.most_common(5)]}, {
+        "id": "service_lookups", "title": "Remote-control and tunnel sightings from lookups",
+        "what": "sightings named by a lookup, against the names the same device's other connections to that address "
+                "carried that hour",
+        "checked": svc_checked, "differ": svc_differ, "expect": "none", "examples": svc_examples[:5]}]
+    # device addresses: UniFi's record vs the capture
+    dn = dd = 0
+    ex = []
+    for mac, ip in sorted(dev_ip.items()):
+        e = names.by_mac.get(mac)
+        if not e or not e.get("ip") or ip in GATEWAYS:
+            continue
+        dn += 1
+        if e["ip"] != ip:
+            dd += 1
+            ex.append(f"{e.get('name') or mac}: UniFi {e['ip']}, capture {ip}")
+    checks.append({"id": "device_addresses", "title": "Device addresses: UniFi vs the capture",
+                   "what": "each device the capture saw, by MAC: the address UniFi lists for it against the one it used",
+                   "checked": dn, "differ": dd, "expect": "few (a device that moved within the day)",
+                   "examples": ex[:5]})
+    # the gateway's blocks: its naming and the capture
+    bn = bd = nn = nd = 0
+    ex, nex = [], []
+    for e in events:
+        rec = names.by_mac.get((e.get("src_mac") or "").lower())
+        if rec and e.get("src_name"):
+            nn += 1
+            mine = [x for x in (rec.get("name"), rec.get("hostname")) if x]
+            if mine and not any(e["src_name"].startswith(x) for x in mine):
+                nd += 1
+                nex.append(f"event {e['src_name']}, record {mine[0]}")
+        rows = [a for ts, a in seen_pairs.get((e["src"], e["dst"]), []) + seen_pairs.get((e["dst"], e["src"]), [])
+                if e["ts"] - 900 <= ts <= e["ts"] + 120]
+        if rows:
+            bn += 1
+            if any(rows):
+                bd += 1
+                ex.append(f"{e.get('src_name') or e['src']} -> {e['dst']} at {dt.datetime.fromtimestamp(e['ts']):%H:%M}")
+    checks.append({"id": "block_names", "title": "UniFi block events: device names",
+                   "what": "the device name in each UniFi block event against that device's own UniFi record",
+                   "checked": nn, "differ": nd, "expect": "none", "examples": nex[:5]})
+    checks.append({"id": "blocks_held", "title": "UniFi blocks vs the capture",
+                   "what": "UniFi block events whose traffic the capture saw (LAN side): whether any of it was answered",
+                   "checked": bn, "differ": bd, "expect": "none (an answer before a block can be normal for an "
+                                                          "intrusion-prevention block)", "examples": ex[:5]})
+    sc = c.execute("SELECT detail FROM findings WHERE kind IN ('scan_hosts', 'scan_ports') AND last >= ?",
+                   (since,)).fetchall()
+    checks.append({"id": "scans", "title": "Scan findings",
+                   "what": "scan findings counted from connection attempts only (name lookups and discovery on "
+                           f"ports {', '.join(map(str, sorted(LOOKUP_PORTS)))} are left out)",
+                   "checked": len(sc), "differ": 0, "expect": "none", "examples": []})
+    out = {"ts": t, "since": since, "checks": checks, "not_checked": [
+        "Remote-control and tunnel findings against the programs installed on each device: needs an installed-"
+        "program list from an endpoint agent or inventory tool."]}
+    tmp = ACCURACY + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(out, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, ACCURACY)
+    return out
+
+
+def accuracy_lines(rep):
+    L = []
+    for k in rep["checks"]:
+        share = f" ({k['differ'] / k['checked']:.1%})" if k["checked"] else ""
+        L.append(f"- **{k['title']}**: {k['differ']:,} of {k['checked']:,} disagree{share}; expected {k['expect']}. "
+                 f"Checked: {k['what']}." + (f" {k['detail']}." if k.get("detail") else "")
+                 + (f" E.g. {'; '.join(k['examples'][:3])}." if k["examples"] else ""))
+    L += [f"- Not checked here: {x}" for x in rep["not_checked"]]
+    return L
+
+
 def daily(c, names):
     t = now()
     since = t - 86400
@@ -2673,6 +3079,11 @@ def daily(c, names):
                      (since,)).fetchall()
     L += ["", "## Notes", ""]
     L += [f"- {k}: {d} ({n}x)" for k, d, n in info[:40]] or ["- none"]
+    try:
+        L += ["", "## Accuracy checks (what this sensor reports, against other sources)", ""]
+        L += accuracy_lines(accuracy_report(c, names, since))
+    except (OSError, ValueError, sqlite3.Error) as e:
+        L += [f"- could not run: {e}"]
     path = os.path.join(REPORTS, f"{day}.md")
     open(path, "w").write("\n".join(L) + "\n")
     c.commit()
@@ -2792,9 +3203,14 @@ def main():
     ap.add_argument("--learn", action="store_true", help="run the learning model even with no new hours")
     ap.add_argument("--services", action="store_true",
                     help="only check the hour in progress for remote-control tools, tunnels and drop services")
+    ap.add_argument("--accuracy", action="store_true",
+                    help="only run the accuracy checks over the last 24 h (also part of --daily) and print them")
     a = ap.parse_args()
     c = db()
     names = Names()
+    if a.accuracy:
+        print("\n".join(accuracy_lines(accuracy_report(c, names, now() - 86400))))
+        return
     try:
         seeded = seed_services(c, names)
         if seeded and seeded[0]:

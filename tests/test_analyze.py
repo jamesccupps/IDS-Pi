@@ -154,8 +154,12 @@ class TailscaleLabels(unittest.TestCase):
         bare = {"id.resp_h": "192.0.2.5", "proto": "tcp", "id.orig_p": 50000, "id.resp_p": 443}
         self.assertEqual(ida.beacon_dest(bare, None, {}, {}, {}), "192.0.2.5")
         import collections
-        seen = {"192.0.2.5": collections.Counter({"example.com": 3})}
-        self.assertEqual(ida.beacon_dest(bare, None, seen, {}, {}), "example.com")
+        bare["id.orig_h"] = "192.168.1.20"
+        seen = {("192.168.1.21", "192.0.2.5"): collections.Counter({"example.com": 3})}
+        self.assertEqual(ida.beacon_dest(bare, None, seen, {}, {}), "192.0.2.5",
+                         "another device's lookup never names it")
+        seen[("192.168.1.20", "192.0.2.5")] = collections.Counter({"example.com": 2, "example.org": 1})
+        self.assertEqual(ida.beacon_dest(bare, None, seen, {}, {}), "looked up as example.com or example.org")
         self.assertEqual(ida.beacon_dest(bare, "cdn.example.org", {}, {}, {}), "example.org")
 
     def test_netmap_only_with_tailscale_on(self):
@@ -212,7 +216,7 @@ class TailscaleRelays(unittest.TestCase):
         self.assertEqual(dests, {"198.51.100.77"})
         new = findings(c, "iot_new_domains")
         self.assertEqual(len(new), 1)
-        self.assertIn("reached 1 new domain(s): 198.51.100.77", new[0]["detail"])
+        self.assertIn("got answers from 1 new place(s): 198.51.100.77", new[0]["detail"])
         self.assertEqual(vec["dests"], vec["newd"])
         self.assertEqual(vec["ports"], vec["dests"])  # 443 only: the relays' 3478 isn't counted either
         reset()

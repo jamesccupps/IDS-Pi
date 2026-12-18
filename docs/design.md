@@ -44,12 +44,15 @@ Each completed hour of Zeek logs is checked for:
   connection mid-stream (after a restart, say), it can't tell which end started it, and replies from call-relay
   (STUN/TURN) ports are answers to your own devices' calls. Both used to look like inbound connections;
 - **internal scanning** (failed attempts to 25+ hosts, or 60+ ports on one host). Tailscale's path probes to its
-  peers' advertised LAN addresses don't count;
+  peers' advertised LAN addresses don't count, and neither do name lookups and discovery (DNS, NetBIOS, mDNS,
+  LLMNR, SSDP, WS-Discovery: a visiting laptop asking its own company's name servers is not scanning);
 - **one device uploading 500+ MB to one place in an hour**, except known uploads listed in `expected_uploads`.
   Bytes count in the hour they were sent: Zeek writes a connection's totals when it ends, so a connection open
   for days (Tailscale, a VPN) would otherwise put its whole lifetime into one hour when it closes, as every open
   connection does when Zeek restarts. Long connections are counted from their hourly running totals
-  (`conn_long.log`), and one still open counts as it goes;
+  (`conn_long.log`), and one still open counts as it goes. An upload on Tailscale's port to an address one of
+  your Tailscale devices uses is a note naming them (your own devices' link); to any other address it stays
+  medium and says so;
 - **made-up domain names**: 5+ registered domains in an hour whose names read as random letters
   (`rlbxz0bb9g4vyxm.com`), as malware that generates its server's name looks up; high when 5+ don't exist. Only
   the label someone registered is judged (random labels under a CDN's domain are the CDN's naming), by how
@@ -58,7 +61,8 @@ Each completed hour of Zeek logs is checked for:
 - **NXDOMAIN storms** (malware generating domain names) and **long encoded DNS names** (tunnelling). Zones
   where "no such name" is the normal answer, such as Team Cymru's malware-hash lookups, which Zeek itself makes,
   are left out;
-- **IoT devices reaching new domains or countries** (after 72 hours);
+- **IoT devices getting answers from new places or countries** (after 72 hours). Only answered connections
+  count: a device a firewall rule blocks only tried;
 - **newly registered domains** (WhoisDS, last 14 days) that a device actually connected to;
 - **new TLS software** on a device (a JA4 fingerprint it never used, after 3 days of history): medium on IoT, a
   note elsewhere. The same software asking for another protocol (the ALPN letters at the end of the first part)
@@ -67,7 +71,38 @@ Each completed hour of Zeek logs is checked for:
 
 Daily, **check-ins on a steady timer** to uncommon destinations are listed. A bare IP checked by only one device
 with a regularity of 0.95 or more becomes a finding. Before calling a destination bare, it's named: its own
-TLS/HTTP name, a name seen for that address in the last 24 hours, NTP, a Tailscale relay, or a Tailscale peer.
+TLS/HTTP name, NTP, a Tailscale relay, a Tailscale peer, or what that same device looked up for the address in
+the last 24 hours ("looked up as X", or "X or Y"). Never a name another device used for the address: on a shared
+address that names one device's traffic after another's, and a borrowed big-service name would hide it from this
+check.
+
+## What things are called
+
+Every finding names things, and a wrong name is a wrong fact. The rules:
+
+- **A connection** is named by what it asked for itself: its TLS server name or HTTP Host (without a port),
+  including when that record is in an earlier hour's log than the connection's own (Zeek writes a connection when
+  it ends; names are kept 72 hours). When it carries no name, its own device's DNS lookup names it, only if that
+  lookup was the one site the device looked up at that address in the hour: one company's sites often share
+  addresses, and taking the last lookup named the wrong one about 5% of the time. Such names are said as such:
+  "an address it looked up as X", and "(looked up)" in lists.
+- **Remote-control and tunnel sightings** never come from a lookup on a CDN front end (Google, Cloudflare,
+  Akamai, Fastly, Meta, Edgecast, CDN77, Bunny) or on an address two sites were seen at that hour: Google's front
+  ends serve a Chrome update check and Chrome Remote Desktop from the same addresses. A few short connections
+  (3 or fewer, under 100 KB) read "contacted the servers of X", not "started using X", and a session after that
+  is its own finding. Three or more such services one program contacted within two minutes are called a test or
+  a scanner.
+- **A device** is named by UniFi's record of its MAC. By address only when there is no MAC, and then whoever
+  UniFi sees connected now wins over an old client's last address. A device UniFi doesn't know never wears the
+  name UniFi lists at its address: that is what a device pretending to be another would want.
+
+**Accuracy checks, every day** with the report (and `sudo ids-pi accuracy` any time): each puts something the sensor reports beside a second source over the last 24 hours and counts where
+they disagree. Lookup names against the connections' own names; remote-control and tunnel sightings from lookups
+against the same device's other connections there; UniFi's address for each device against the address the
+capture saw; the device name in each UniFi block event against that device's own record; UniFi's blocks against
+the capture (was any of it answered?); and scan findings. The results are on the Status page, in the daily report
+and in `/api/status` (`accuracy`). Not checked: remote-control findings against the programs installed on each PC,
+which needs an inventory from an endpoint agent.
 
 ## Remote control, tunnels and drop services (every 5 minutes)
 

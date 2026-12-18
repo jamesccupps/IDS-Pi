@@ -71,6 +71,9 @@ curl -fsSL https://raw.githubusercontent.com/jamesccupps/IDS-Pi/main/get.sh | su
   read-only keys for another program such as a monitoring hub.
 - **It looks after itself**: a watchdog for the capture, the engines, disk, SSD wear, heat and power; automatic
   security updates; nightly rule and threat-list updates; a nightly settings backup.
+- **It checks its own facts**: a connection is named only by what it asked for (or, said as such, what its own
+  device looked up), never after another device's traffic or a shared CDN address; and every day it puts what it
+  reports beside a second source (the capture, UniFi's own records) and shows how many disagree, on the Status page.
 
 Big security platforms (Security Onion, Malcolm) want 16–24 GB of RAM and an x86 server. IDS-Pi is the other end:
 one small box, about 3 GB of RAM in use, made for one household.
@@ -122,6 +125,7 @@ The Pi watches a copy of the link between your router and your main switch, and 
 | `sudo ids-pi alerts` | Phone alerts through ntfy |
 | `sudo ids-pi monitor-key NAME` | A read-only key for another program, such as a monitoring hub ([what it reads](docs/api.md)) |
 | `sudo ids-pi health DEVICE` | A device's downloads beside its Wi-Fi, every 5 minutes (`--at 20:30` for another time) |
+| `sudo ids-pi accuracy` | The accuracy checks: what the sensor reports, against other sources, over the last 24 hours |
 | `sudo ids-pi uninstall` | Remove it (data stays unless `--purge`) |
 
 ## Your data, and security

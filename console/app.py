@@ -39,7 +39,7 @@ def configure(site):
     global SITE, ZEEK_CUR, ZEEK_LOGS, EVE, DATA, DB_PATH, CONF, NAMES, ANALYZE_DB, REPORTS, INTEL_FILE, GEO_DB
     global PCAP_RING, PCAP_ALERTS, EVIDENCE_DIR, EVIDENCE_STATE, PCAP_BUDGET, CERT, KEY, IFACE, SERVICES, TIMERS
     global NETS, SENSOR_IPS, GATEWAY_IPS, RULES_FILE, NOTIFY_STATE, UNIFI_EVENTS, UNIFI_STATE, UNIFI_BLOCKS
-    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE, RESPOND_DIR, RESPOND_REQ, RESPOND_STATE, WIFI_DB
+    global BLOCKED_STATE, BACKUP_STATE, LOCAL_TOKEN_FILE, RESPOND_DIR, RESPOND_REQ, RESPOND_STATE, WIFI_DB, ACCURACY
     SITE = site
     ZEEK_LOGS = site.path("zeek_logs")
     ZEEK_CUR = os.path.join(ZEEK_LOGS, "current")
@@ -68,6 +68,7 @@ def configure(site):
     GATEWAY_IPS = tuple(sorted(site.gateways))
     RULES_FILE = site.path("suricata_rules")
     NOTIFY_STATE = site.path("analyze", "notify.json")
+    ACCURACY = site.path("analyze", "accuracy.json")  # the daily accuracy checks (ids-analyze accuracy_report)
     UNIFI_EVENTS = site.path("unifi", "events.jsonl")
     UNIFI_STATE = site.path("unifi", "state.json")
     UNIFI_BLOCKS = site.path("unifi", "blocks.json")     # your device block rules (ids-unifi-sync)
@@ -205,6 +206,30 @@ APP_RULES = [
 ]
 
 
+TWO_PART = {"co", "com", "net", "org", "gov", "ac", "edu", "ne", "or"}  # as ids-analyze
+
+
+def clean_host(h):
+    """An HTTP Host as a name: lower case, without its port or a trailing dot (as ids-analyze's); None if empty."""
+    h = (h or "").strip().lower()
+    if h.startswith("["):
+        h = h[1:].split("]")[0]
+    elif h.count(":") == 1:
+        h = h.split(":")[0]
+    return h.rstrip(".") or None
+
+
+def reg_domain(host):
+    """'a.b.example.co.uk' -> 'example.co.uk'; None for an address or nothing (as ids-analyze's)."""
+    host = (host or "").strip(".").lower()
+    if not host or re.fullmatch(r"[0-9.]+|[0-9a-f:]+", host):
+        return None
+    parts = host.split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in TWO_PART:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
 def app_of(dest):
     """(app, kind) for a destination name or IP; ("Other", None) when unknown."""
     d = (dest or "").lower().rstrip(".")
@@ -265,14 +290,19 @@ class Names:
             return
         self.by_mac = {k.lower(): v for k, v in data.items()}
         self.by_ip = {}
-        for mac, e in self.by_mac.items():
-            if e.get("ip"):
-                self.by_ip.setdefault(e["ip"], mac)
+        # a client UniFi sees connected now first ("network" is from stat/sta), then the last address it remembers
+        # for the others: an old client's last_ip can be someone else's today
+        for online in (True, False):
+            for mac, e in self.by_mac.items():
+                if e.get("ip") and ("network" in e) == online:
+                    self.by_ip.setdefault(e["ip"], mac)
 
     def name(self, mac=None, ip=None):
+        """A device's name from UniFi: by its MAC; by its address only when no MAC is known (a device
+        UniFi doesn't know must not wear the name of whoever UniFi lists at its address)."""
         self.refresh()
         e = self.by_mac.get((mac or "").lower())
-        if not e and ip:
+        if not e and ip and not MAC_RE.match((mac or "").lower()):
             e = self.by_mac.get(self.by_ip.get(ip, ""))
         if e:
             return e.get("name") or e.get("hostname") or ""
@@ -453,8 +483,7 @@ class Ingest:
             self.c.commit()
         self.dirty = None  # earliest connection start ingested since the last rollup
         self.c.execute("CREATE INDEX IF NOT EXISTS alerts_rank ON alerts(rank, ts)")
-        self.dns_cache = {}     # (client, answer ip) -> (name, ts)
-        self.dns_any = {}       # answer ip -> (name, ts)
+        self.dns_cache = {}     # (client, answer ip) -> (name, ts, {registered domain: ts})
         self.geo = None
         try:
             import maxminddb
@@ -481,10 +510,17 @@ class Ingest:
         q = (r.get("query") or "").lower()
         o = r.get("id.orig_h")
         answers = r.get("answers") or []
+        rd = reg_domain(q)
         for a in answers:
             if a and re.fullmatch(r"[0-9.]+|[0-9a-f:]+", a):
-                self.dns_cache[(o, a)] = (q, r["ts"])
-                self.dns_any[a] = (q, r["ts"])
+                old = self.dns_cache.get((o, a))
+                doms = {d: t for d, t in (old[2] if old else {}).items() if r["ts"] - t < 3600}
+                if rd:
+                    doms[rd] = r["ts"]
+                self.dns_cache[(o, a)] = (q, r["ts"], doms)
+        if len(self.dns_cache) > 200000:  # a day of a busy house is ~60k; drop the oldest half
+            keep = sorted(self.dns_cache.items(), key=lambda kv: kv[1][1])[len(self.dns_cache) // 2:]
+            self.dns_cache = dict(keep)
         self.c.execute("INSERT OR IGNORE INTO dns VALUES(?,?,?,?,?,?,?,?)",
                        (r["ts"], r.get("uid"), o, r.get("id.resp_h"), q, r.get("qtype_name"), r.get("rcode_name"),
                         " ".join(answers)[:500]))
@@ -500,7 +536,8 @@ class Ingest:
         self.c.execute("INSERT INTO uid_host(uid, ts, host, uri, user_agent) VALUES(?,?,?,?,?) "
                        "ON CONFLICT(uid) DO UPDATE SET host=COALESCE(host, excluded.host), uri=excluded.uri, "
                        "user_agent=excluded.user_agent",
-                       (r["uid"], r["ts"], r.get("host"), (r.get("uri") or "")[:300], (r.get("user_agent") or "")[:200]))
+                       (r["uid"], r["ts"], clean_host(r.get("host")), (r.get("uri") or "")[:300],
+                        (r.get("user_agent") or "")[:200]))
 
     def h_dhcp(self, r):
         if r.get("mac"):
@@ -519,12 +556,16 @@ class Ingest:
                         r.get("seen.indicator_type"), r.get("seen.where"), ",".join(r.get("sources") or [])))
 
     def host_for(self, r):
+        """A connection's name: its own TLS/HTTP name, else what this same device looked up for the address within
+        the hour, when that was one site (never another device's lookup, which named connections after
+        whatever else the house reached at a shared address; never a pick between two sites looked up there)."""
         o, resp = r["id.orig_h"], r["id.resp_h"]
         row = self.c.execute("SELECT host FROM uid_host WHERE uid=?", (r["uid"],)).fetchone()
         host = row["host"] if row and row["host"] else None
         if not host:
-            hit = self.dns_cache.get((o, resp)) or self.dns_any.get(resp)
-            host = hit[0] if hit else None
+            hit = self.dns_cache.get((o, resp))
+            if hit and r["ts"] - hit[1] < 3600 and len(hit[2]) <= 1:
+                host = hit[0]
         return host
 
     def mark(self, ts):
@@ -683,7 +724,6 @@ class Ingest:
         self.c.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
         cutoff_age = time.time() - 3 * 3600
         self.dns_cache = {k: v for k, v in self.dns_cache.items() if v[1] > cutoff_age}
-        self.dns_any = {k: v for k, v in self.dns_any.items() if v[1] > cutoff_age}
         self.c.commit()
 
     def run(self):
@@ -1138,9 +1178,15 @@ def udm_verify(c, e):
     ext = dst if is_public(dst) else (src if is_public(src) else None)
     name = next((r["host"] for r in rows if r["host"]), None)
     if not name and ext:
-        d = c.execute("SELECT query FROM dns WHERE ts BETWEEN ? AND ? AND answers LIKE ? ORDER BY ts DESC LIMIT 1",
-                      (t0 - 3600, t1, f"%{ext}%")).fetchone()
-        name = d[0] if d else None
+        # what the home device itself looked up for that address, when one site (not any device's
+        # latest lookup, matched as text, so 1.2.3.4 also found 11.2.3.45)
+        home = src if ext == dst else dst
+        exact = re.compile(r"(^|\s)" + re.escape(ext) + r"(\s|$)")
+        qs = [q for q, ans in c.execute("SELECT query, answers FROM dns WHERE ts BETWEEN ? AND ? AND orig_h = ? "
+                                        "AND answers LIKE ? ORDER BY ts DESC LIMIT 50", (t0 - 3600, t1, home, f"%{ext}%"))
+              if exact.search(ans or "")]
+        if qs and len({reg_domain(q) for q in qs}) == 1:
+            name = f"looked up as {qs[0]}"
     n = len(rows)
     flowed = [r for r in rows if r["state"] in EST_STATES and (r["resp_bytes"] or 0) > 0]
     bin_, bout = sum(r["resp_bytes"] or 0 for r in rows), sum(r["orig_bytes"] or 0 for r in rows)
@@ -1802,6 +1848,12 @@ def q_dns(c, p):
         where.append("rcode = 'NXDOMAIN'")
     rows = [dict(r) for r in c.execute(f"SELECT * FROM dns WHERE {' AND '.join(where)} ORDER BY ts DESC LIMIT ?",
                                        (*args, min(int(p.get("limit", 300)), 2000)))]
+    if q and any(r["orig_h"] != q for r in rows):
+        try:
+            ipaddress.ip_address(q)
+            rows = [r for r in rows if r["orig_h"] == q or q in (r["answers"] or "").split()]
+        except ValueError:
+            pass
     for r in rows:
         r["orig_name"] = NAMES_DB.name(ip=r["orig_h"])
     return {"dns": rows}
@@ -1857,6 +1909,10 @@ def q_status(c, p):
         except OSError:
             pass
     h["sizes"] = sizes
+    try:  # what the sensor reports, checked against other sources once a day (also for a monitor key)
+        h["accuracy"] = json.load(open(ACCURACY))
+    except (OSError, ValueError):
+        h["accuracy"] = None
     h.update(sensor=SITE.name, version=ids_site.VERSION, latest=LATEST.get("tag") if LATEST.get("newer") else None,
              now=time.time())
     return h

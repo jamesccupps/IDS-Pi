@@ -180,7 +180,7 @@ class Sweeps(unittest.TestCase):
         f = self.sweep(c)
         self.assertEqual([(x[1], x[2]) for x in f], [("medium", "arp_sweep")])
         self.assertIn("asked who has 30 addresses", f[0][3])
-        self.assertIn("30 of them unused", f[0][3])
+        self.assertIn("30 of them silent for the past 7 days", f[0][3])
         self.assertEqual(run(c, [arp(T + 100 + i * 0.5, SCANNER, self.SIP, f"192.168.1.{150 + i}") for i in range(30)]), [])
         c.close()
 
