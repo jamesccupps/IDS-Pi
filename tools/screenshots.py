@@ -11,7 +11,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "screenshots")
 PAGES = [("overview", "#/overview", 1500, 960), ("alerts", "#/alerts?sev=0", 1500, 600),
          ("device", "#/device/02%3A00%3A00%3A00%3A01%3A20", 1500, 900), ("evidence", "#/evidence", 1500, 560),
-         ("findings", "#/findings", 1500, 970), ("help", "#/help", 1500, 2030), ("settings", "#/settings", 1500, 1000)]
+         ("findings", "#/findings", 1500, 970), ("help", "#/help", 1500, 2030), ("settings", "#/settings", 1500, 1000),
+         ("status", "#/status", 1500, 2300),
+         ("health", "#/device/02%3A00%3A00%3A00%3A01%3A31?tab=Connection%20health", 1500, 1500)]
 CANDIDATES = [os.environ.get("BROWSER", ""),
               r"C:\Program Files\Google\Chrome\Application\chrome.exe",
               r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",

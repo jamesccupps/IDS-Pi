@@ -186,6 +186,20 @@ class AlertOutcomes(unittest.TestCase):
         self.assertNotIn("odd_port", T)
         self.assertNotIn("sensor_ok", T)
         self.assertEqual((o["total"]["n"], o["total"]["rate"]), (10, 0.6))
+        c = app.db_connect()
+        c.execute("INSERT INTO intel VALUES(?, 'u1', '192.168.1.50', '192.0.2.9', '192.0.2.9', 'Intel::ADDR', 'Conn', "
+                  "'Tor exit list')", (NOW - 400,))
+        c.execute("INSERT INTO notices VALUES(?, 'DomainIntel::Malicious_Domain', 'lookup of bad.example', "
+                  "'192.168.1.50', '192.168.1.1', 53, 'u2')", (NOW - 300,))
+        c.execute("INSERT INTO explanations(key, ts, status, text) VALUES("
+                  "'notice|DomainIntel::Malicious_Domain|192.168.1.50', ?, 'done', 'Verdict: Concerning')", (NOW,))
+        c.commit()
+        o = app.alert_outcomes(c)
+        c.close()
+        T = {t["type"]: t for t in o["types"]}
+        self.assertEqual(T["intel_match"]["open"], 1)
+        notices = [t for t in o["types"] if t["type"].startswith("notice|")]
+        self.assertEqual((sum(t["n"] for t in notices), sum(t["real"] for t in notices)), (1, 1))
 
 
 if __name__ == "__main__":

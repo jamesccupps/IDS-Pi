@@ -85,6 +85,9 @@ turn the order round). A device you wrote a note on shows a **note** chip (hover
   clean Wi-Fi the trouble is further out (the internet line, the route or the server). The same report on the
   Pi: `sudo ids-pi health "Living room TV" --at 20:30` (a name or part of one, an IP or a MAC; `--hours`,
   `--span`);
+
+  ![A tablet's connection health: a bad half hour on a far access point](screenshots/health.png)
+
 - local peers, connections from outside, DNS lookups, countries;
 - its alerts and findings;
 - TLS fingerprints (JA4) and user agents: the software it runs;
@@ -124,6 +127,8 @@ The packet stores: every packet (a few days), connection starts (a few weeks) an
 each reaches and lists the files, each downloadable.
 
 ## Status
+
+![Status: the sensor's parts, the accuracy checks and how alerts turned out](screenshots/status.png)
 
 The sensor itself: services, scheduled jobs (last and next run), the daily **accuracy checks** (what the sensor
 reports, put beside a second source, with how many disagree and what to expect; see

@@ -1969,6 +1969,19 @@ def alert_outcomes(c, days=30):
     for sid, sig, first, last in c.execute("SELECT sig_id, signature, MIN(ts), MAX(ts) FROM alerts WHERE ts > ? "
                                            "AND rank <= 3 GROUP BY sig_id", (since,)):
         items.append((f"alert|{sid}", "suricata", "Suricata alert", None, first, last, sig))
+    # threat-intel matches and Zeek's real-time notices, as Needs attention lists them (same keys)
+    for ip, ind, src, first, last in c.execute("SELECT orig_h, indicator, sources, MIN(ts), MAX(ts) FROM intel "
+                                               "WHERE ts > ? GROUP BY orig_h, indicator", (since,)):
+        items.append((f"intel|{ip}|{ind}", "intel_match", "Threat-intel match", NAMES_DB.by_ip.get(ip or ""), first,
+                      last, f"{ip} and {ind} ({src})"))
+    for note, src, first, last, msg in c.execute(
+            "SELECT note, src, MIN(ts), MAX(ts), MAX(msg) FROM notices WHERE ts > ? AND (note LIKE 'DomainIntel::%' "
+            "OR note LIKE 'Scan::%' OR note = 'SSH::Password_Guessing') GROUP BY note, src", (since,)):
+        title = note_title(note)
+        items.append((f"notice|{note}|{src}", f"notice|{title}", title, NAMES_DB.by_ip.get(src or ""), first, last,
+                      msg or ""))
+    seen_keys = set()
+    items = [it for it in items if not (it[0] in seen_keys or seen_keys.add(it[0]))]  # one outcome per key
     verdicts = {}
     for key, text in c.execute("SELECT key, text FROM explanations WHERE status = 'done'"):
         m = VERDICT_RE.search(text or "")

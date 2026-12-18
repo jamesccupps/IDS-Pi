@@ -262,6 +262,11 @@ def populate(app):
                   "progress, facts, user) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (key, now - 8 * 3600, "done", "claude", "claude-haiku-5-5", text, "[]",
                    json.dumps({"tool_calls": 3, "searches": 1}), 0.004, "", "", "{}", "demo"))
+    # notes on two devices, as written on their pages
+    c.executemany("INSERT OR REPLACE INTO device_notes VALUES(?,?,?,?)", [
+        ("02:00:00:00:01:20", "Office PC. Backs up to the cloud most nights around 2 AM; a big upload then is normal.",
+         now - 3 * 86400, "demo"),
+        ("02:00:00:00:28:12", "Motion camera on the porch: only uploads when something moves.", now - 5 * 86400, "demo")])
     c.commit()
     c.close()
     ing = app.Ingest()      # the console's own rollup code builds the hourly totals from the rows above
@@ -270,6 +275,11 @@ def populate(app):
 
 
 CANNED = {
+    "anomaly|nas|demo": (
+        "Verdict: Probably harmless\nIn short: The NAS uploaded 1.8 GB at 3 AM, which matches a scheduled cloud "
+        "backup.\n\nThis is **demo text**: in a real sensor Claude checks where the data went and what the device "
+        "normally does at that hour.\n\nWhat to do:\n- Check the NAS's backup schedule; if a backup ran then, "
+        "press It's normal."),
     "intel|192.168.1.21|198.51.100.66": (
         "Verdict: Worth a look\nIn short: The laptop talked to an address on the Tor exit list; Tor Browser or a "
         "VPN app would explain it.\n\nThis is **demo text**: in a real sensor Claude looks up who runs the address, "
