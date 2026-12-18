@@ -307,9 +307,10 @@ lookups) isn't unusual below what the device has done in an hour before: a TV's 
 Uploads, failed attempts, new places and countries keep the time-of-day view, so a 3 AM upload still stands out.
 Every alert says the device's most in an hour before.
 
-**Devices that follow events, not the clock.** Motion cameras, doorbells and their sync modules (Blink, Ring,
-Arlo, Wyze, Eufy, SimpliSafe, or "doorbell" / "camera" in UniFi's name, hostname or maker) upload a clip when
-something moves, which is not at the same time every day. They are judged against all their hours, without the
+**Devices that follow events, not the clock.** Motion cameras and doorbells (Blink, Ring, Arlo, Wyze, Eufy,
+SimpliSafe, or "doorbell" / "camera" in UniFi's name, hostname or maker) upload a clip when something moves, which
+is not at the same time every day, and their hubs (a sync module, HomeBase or base station: a "camera hub", not a
+camera) relay those clips. They are judged against all their hours, without the
 time of day (in the forest too), and only above 1.5× their own 95th percentile; the alert says so ("It's a motion
 camera: ..."). On a test network this, and the own-range rule, took 28 days of alerts from 31 to 20 without adding
 one.

@@ -98,7 +98,10 @@ NORMAL_MARGIN = 2.0      # after "It's normal" on an Unusual-behaviour alert: on
 CONSOLE_DB = SITE.path("console", "console.db")  # the console's "It's normal" rules (read only)
 # Devices whose activity follows events, not the clock: a motion camera uploads a clip when something moves, which
 # is not at the same time every day. Matched on UniFi's name, hostname and maker. They are judged against all their hours, without the time of day, and the alert says why.
-EVENT_KINDS = [
+EVENT_KINDS = [  # first match wins: the hub before the cameras
+    ("camera hub", re.compile(r"sync[ _-]?(2[ _-]?)?module|homebase|home base|base station|smart hub", re.I),
+     "it relays its cameras' clips when they see motion, at any hour, so it is judged against its own past traffic, "
+     "not the time of day"),
     ("motion camera", re.compile(r"blink|\bring\b|arlo|wyze|eufy|simplisafe|doorbell|\bcamera\b(?!.*light)", re.I),
      "it uploads clips when something moves, at any hour, so it is judged against its own past clips, not the time "
      "of day"),

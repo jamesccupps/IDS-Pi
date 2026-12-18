@@ -292,6 +292,10 @@ class LearningModel(Base):
     def test_kinds(self):
         self.assertEqual(ida.device_kind(self.names, self.CAM)[0], "motion camera")
         self.assertEqual(ida.device_kind(self.names, self.TVM), (None, None))
+        hubs = type("N", (), {"by_mac": {"s1": {"name": "Sync 2 Module", "hostname": "blink-sync-module"},
+                                         "s3": {"name": "Garage Hub", "hostname": "homebase3"}}})()
+        self.assertEqual(ida.device_kind(hubs, "s1")[0], "camera hub")
+        self.assertEqual(ida.device_kind(hubs, "s3")[0], "camera hub")
         lights = type("N", (), {"by_mac": {"x": {"name": "Porch Camera Lights"}}})()
         self.assertEqual(ida.device_kind(lights, "x"), (None, None))
 
