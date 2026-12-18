@@ -4,6 +4,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-12-17
+
 ### Added
 - **The local network itself.** A new Zeek script (`zeek/lan-watch.zeek`, `lan.log`) records ARP, DHCP server
   answers and IPv6 router adverts from the broadcasts the mirror carries, and `ids-analyze` checks them every 5
