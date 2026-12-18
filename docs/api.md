@@ -104,7 +104,7 @@ Every item has a stable `key`. The console uses the same key for acknowledging, 
 
 ```json
 {
-  "sensor": "ids-pi", "version": "0.9.4", "latest": null, "now": 1797454606.9,
+  "sensor": "ids-pi", "version": "0.9.5", "latest": null, "now": 1797454606.9,
   "services": {"suricata": "active", "zeek": "active", "pcap-ring": "active", "capture-nic": "active",
                "ids-console": "active", "ids-decoy": "active"},
   "link": {"carrier": true, "speed": 1000},

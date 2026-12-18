@@ -13,7 +13,7 @@
  },
  "tx_packets": 0,
  "suricata": {
-  "ts": 1797623906.7165077,
+  "ts": 1797624412.2081947,
   "uptime": 518400,
   "kernel_packets": 81400000,
   "kernel_drops": 1210,
@@ -28,10 +28,10 @@
  "pcap": {
   "files": 330,
   "bytes": 118000000000.0,
-  "oldest": 1797416576.7165077,
-  "newest": 1797623876.7165077,
+  "oldest": 1797417082.2081947,
+  "newest": 1797624382.2081947,
   "starts_bytes": 31000000000.0,
-  "starts_oldest": 1797019136.7165077,
+  "starts_oldest": 1797019642.2081947,
   "budget": 120000000000.0,
   "starts_budget": 80000000000.0,
   "evidence": 2,
@@ -39,11 +39,11 @@
  },
  "intel": {
   "indicators": 141066,
-  "updated": 1797613136.7165077
+  "updated": 1797613642.2081947
  },
  "analyzer": {
-  "last": 1797622436.7165077,
-  "since": 1796846336.7165077
+  "last": 1797622942.2081947,
+  "since": 1796846842.2081947
  },
  "load": [
   0.8,
@@ -55,14 +55,14 @@
   "avail": 3900000000.0
  },
  "temp": 54.0,
- "db_oldest": 1797451136.7165077,
+ "db_oldest": 1797451642.2081947,
  "unifi": {
   "configured": true,
-  "last_run": 1797623536.7165077,
+  "last_run": 1797624042.2081947,
   "error": null
  },
  "backup": {
-  "last": 1797605936.7165077,
+  "last": 1797606442.2081947,
   "size": "412K"
  },
  "ssd": {
@@ -74,32 +74,32 @@
   "written_gb": 4120,
   "media_errors": 0,
   "model": "Example NVMe 256GB",
-  "ts": 1797623816.7165077
+  "ts": 1797624322.2081947
  },
  "timers": {
   "suricata-update.timer": {
-   "last": 1797622136.7165265,
-   "next": 1797625736.716527
+   "last": 1797622642.208206,
+   "next": 1797626242.2082062
   },
   "ids-intel-update.timer": {
-   "last": 1797622136.7165291,
-   "next": 1797625736.7165308
+   "last": 1797622642.208208,
+   "next": 1797626242.2082086
   },
   "ids-analyze.timer": {
-   "last": 1797622136.7165318,
-   "next": 1797625736.716532
+   "last": 1797622642.2082095,
+   "next": 1797626242.2082095
   },
   "ids-report.timer": {
-   "last": 1797622136.7165327,
-   "next": 1797625736.716533
+   "last": 1797622642.2082098,
+   "next": 1797626242.20821
   },
   "pcap-prune.timer": {
-   "last": 1797622136.7165334,
-   "next": 1797625736.7165337
+   "last": 1797622642.2082102,
+   "next": 1797626242.2082105
   },
   "ids-evidence.timer": {
-   "last": 1797622136.716534,
-   "next": 1797625736.7165344
+   "last": 1797622642.2082107,
+   "next": 1797626242.208211
   }
  },
  "counts": {
@@ -111,7 +111,7 @@
  },
  "notices": [
   {
-   "ts": 1797616727.6710012,
+   "ts": 1797617234.4992983,
    "note": "DomainIntel::Malicious_Domain",
    "msg": "DNS lookup of cdn.bad-example.test, on the malicious-domain list (as bad-example.test)",
    "src": "192.168.60.13",
@@ -120,7 +120,7 @@
    "uid": "CcF4UFSycBtFxjx7QN"
   },
   {
-   "ts": 1797613127.6710012,
+   "ts": 1797613634.4992983,
    "note": "Scan::Address_Scan",
    "msg": "192.168.60.10 scanned at least 25 unique hosts on port 443/tcp in 0m5s",
    "src": "192.168.60.10",
@@ -129,7 +129,7 @@
    "uid": null
   },
   {
-   "ts": 1797551927.6710012,
+   "ts": 1797552434.4992983,
    "note": "SSL::Invalid_Server_Cert",
    "msg": "SSL certificate validation failed with (self signed certificate)",
    "src": "192.168.1.50",
@@ -140,7 +140,7 @@
  ],
  "intel_hits": [
   {
-   "ts": 1797609527.6710012,
+   "ts": 1797610034.4992983,
    "uid": "CEVHzsXxinL2en2rx8",
    "orig_h": "192.168.1.21",
    "resp_h": "198.51.100.66",
@@ -163,18 +163,18 @@
   "configured": true,
   "sent_24h": 3,
   "sent": [
-   1797620328.735434,
-   1797616728.735434,
-   1797603928.735434
+   1797620835.580397,
+   1797617235.580397,
+   1797604435.580397
   ],
-  "last_sent": 1797620328.735434,
-  "last_run": 1797623868.735434,
+  "last_sent": 1797620835.580397,
+  "last_run": 1797624375.580397,
   "error": null
  },
  "sensor_events": [
   {
-   "first": 1797591528.735434,
-   "last": 1797591528.735434,
+   "first": 1797592035.580397,
+   "last": 1797592035.580397,
    "n": 1,
    "severity": "info",
    "kind": "sensor",
@@ -182,13 +182,31 @@
   }
  ],
  "sizes": {
-  "Console database": 16166912,
+  "Console database": 16162816,
   "Analysis database": 2142208
  },
  "outcomes": {
   "days": 30,
-  "since": 1795031936.7202482,
+  "since": 1795032442.2115188,
   "types": [
+   {
+    "type": "anomaly",
+    "title": "Unusual behaviour",
+    "n": 1,
+    "false": 1,
+    "real": 0,
+    "acked": 0,
+    "open": 0,
+    "by": {
+     "explain: probably harmless": 1
+    },
+    "false_examples": [
+     "NAS (192.168.1.40) behaved unusually (Sat 3 AM): uploaded 1.8 GB (usually ~20 MB around this time) (explain: probably harmless)"
+    ],
+    "awareness": false,
+    "rate": 1.0,
+    "noisy": false
+   },
    {
     "type": "suricata",
     "title": "Suricata alert",
@@ -216,35 +234,21 @@
     "awareness": false,
     "rate": null,
     "noisy": false
-   },
-   {
-    "type": "anomaly",
-    "title": "Unusual behaviour",
-    "n": 1,
-    "false": 0,
-    "real": 0,
-    "acked": 0,
-    "open": 1,
-    "by": {},
-    "false_examples": [],
-    "awareness": false,
-    "rate": null,
-    "noisy": false
    }
   ],
   "total": {
-   "n": 11,
-   "false": 0,
-   "real": 0,
+   "n": 14,
+   "false": 1,
+   "real": 2,
    "acked": 2,
    "open": 9,
-   "false_problems": 0,
-   "rate": null
+   "false_problems": 1,
+   "rate": 0.333
   }
  },
  "accuracy": {
-  "ts": 1797605928.735434,
-  "since": 1797519528.735434,
+  "ts": 1797606435.580397,
+  "since": 1797520035.580397,
   "checks": [
    {
     "id": "conn_names",
@@ -285,7 +289,7 @@
   ]
  },
  "sensor": "ids-pi",
- "version": "0.9.4",
+ "version": "0.9.5",
  "latest": null,
- "now": 1797623936.7215269
+ "now": 1797624442.2129285
 }

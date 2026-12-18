@@ -19,7 +19,7 @@ Only the Python standard library is used, so every program (and the tests, on an
 """
 import copy, ipaddress, json, os, re, shlex, sys
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 REPO = "jamesccupps/IDS-Pi"                        # where releases, docs and updates come from
 HOMEPAGE = "https://jamesccupps.github.io/IDS-Pi/"
 DOCS = f"https://github.com/{REPO}/blob/main/docs"

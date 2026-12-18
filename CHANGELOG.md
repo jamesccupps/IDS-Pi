@@ -4,6 +4,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 
 ## [Unreleased]
 
+## [0.9.5] — 2026-12-18
+
 ### Added
 - **Connection health** for "the video keeps stopping": a device page's new tab, and `sudo ids-pi health DEVICE
   [--at HH:MM]` on the Pi. A device's downloads every 5 minutes for any time in the last 14 days (how many, cut off
@@ -14,7 +16,8 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   stores every wireless client's access point, signal, link rates and UniFi's retry and byte counters, and each
   radio's channel use, for 14 days (`<unifi>/wifi.db`); the 15-minute run adds Wi-Fi connects, disconnects and
   moves from UniFi's system log (the first run copies the 14 days UniFi still has).
-- The demo has a tablet whose video kept stopping on a far access point.
+- The demo has a tablet whose video kept stopping on a far access point, and notes on two devices. New
+  screenshots: the Status page and a device's Connection health.
 - **How alerts turned out** (Status page, `/api/status` `outcomes`): for each kind of alert over 30 days, how many
   were false alarms ("It's normal", or Explain's Harmless / Probably harmless), real (a block, or Explain's Worth a
   look / Concerning), acknowledged or untouched, and its false-alarm rate. A type is marked noisy at half or more
@@ -46,9 +49,9 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   the client UniFi sees connected now wins over an old one's last address. Same in the console.
 - **Scans** leave out name lookups and discovery (DNS, NetBIOS, mDNS, LLMNR, SSDP, WS-Discovery).
 - **Unusual behaviour** knows its devices better. Motion cameras, doorbells and their hubs (they upload when
-  something moves, not on a schedule) are judged against their own past clips, not the time of day, and the alert says so. A number
-  the device reaches in one hour in ten at any time, or a download smaller than one it made before, is no longer
-  unusual; every alert gives the device's most in an hour before. "It's normal" on one of these alerts now works:
+  something moves, not on a schedule) are judged against their own past clips, not the time of day, and the alert
+  says so. A number the device reaches in one hour in ten at any time, or a download smaller than one it made
+  before, is no longer unusual; every alert gives the device's most in an hour before. "It's normal" on one of these alerts now works:
   it used to save a rule for that one hour, which never comes again; now up to twice as much stays quiet.
 - **Console:** connections are named the same way (it also used any device's latest lookup); a UniFi block's
   outside address is named by the blocked device's own lookup, matched exactly (1.2.3.4 no longer matches
