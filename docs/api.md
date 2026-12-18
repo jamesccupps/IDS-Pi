@@ -147,6 +147,9 @@ Every item has a stable `key`. The console uses the same key for acknowledging, 
   drive starts warning). `warning` is the drive's critical-warning flags: anything but 0 is a problem.
 - **Updates:** `timers["suricata-update.timer"].last` is the last rule update. `intel.updated` is when the threat
   lists last changed. `latest` is a newer IDS-Pi release, or `null`.
+- `outcomes` is how each kind of alert turned out over the last 30 days: `types` (per alert type: `n`, `false`,
+  `real`, `acked`, `open`, `rate` = false / (false + real), `noisy`, `awareness`, `by` = what decided them) and
+  `total` (its `rate` leaves the awareness types out).
 - `accuracy` is the daily accuracy checks (`null` before the first daily report): for each check, how many
   things were `checked`, how many `differ` from the second source, and what to `expect`. A check whose `expect`
   starts with "none" and has `differ` above 0 is worth a look. Ids: `conn_names`, `service_lookups`,

@@ -131,5 +131,62 @@ class DeviceNotes(unittest.TestCase):
         self.assertEqual(self.notes(), {})
 
 
+class AlertOutcomes(unittest.TestCase):
+    """How each kind of alert turned out: false alarms, real, acknowledged, untouched; noisy types."""
+
+    def test_outcomes(self):
+        os.makedirs(os.path.dirname(app.ANALYZE_DB), exist_ok=True)
+        a = sqlite3.connect(app.ANALYZE_DB)
+        a.execute("CREATE TABLE IF NOT EXISTS findings(key TEXT PRIMARY KEY, first REAL, last REAL, n INTEGER, "
+                  "severity TEXT, kind TEXT, device TEXT, detail TEXT)")
+        a.execute("DELETE FROM findings")
+        rows = [("anomaly|02:00:00:00:aa:02|h1", "medium", "anomaly", "02:00:00:00:aa:02", "Desk behaved unusually"),
+                ("anomaly|02:00:00:00:aa:02|h2", "medium", "anomaly", "02:00:00:00:aa:02", "again"),
+                ("anomaly|02:00:00:00:aa:02|h3", "medium", "anomaly", "02:00:00:00:aa:02", "a third time"),
+                ("anomaly|02:00:00:00:aa:02|h4", "medium", "anomaly", "02:00:00:00:aa:02", "a fourth time"),
+                ("beacon|02:00:00:00:aa:05|192.0.2.3", "medium", "beacon_ip", "02:00:00:00:aa:05", "bare IP"),
+                ("upload|02:00:00:00:aa:06|x", "medium", "upload", "02:00:00:00:aa:06", "uploaded 900 MB"),
+                ("new_device|02:00:00:00:aa:07", "medium", "new_device", "02:00:00:00:aa:07", "New device: a phone"),
+                ("new_device|02:00:00:00:aa:08", "medium", "new_device", "02:00:00:00:aa:08", "New device: a tablet"),
+                ("new_device|02:00:00:00:aa:09", "medium", "new_device", "02:00:00:00:aa:09", "New device: a laptop"),
+                ("sensor_ok|x", "low", "sensor_ok", "", "Sensor OK"), ("odd|x", "info", "odd_port", "", "a note")]
+        a.executemany("INSERT INTO findings VALUES(?,?,?,1,?,?,?,?)",
+                      [(k, NOW - 3600, NOW - 3000, sv, kd, dv, dt) for k, sv, kd, dv, dt in rows])
+        a.commit()
+        a.close()
+        os.makedirs(os.path.dirname(app.RESPOND_STATE), exist_ok=True)
+        with open(app.RESPOND_STATE, "w") as f:
+            json.dump({"blocks": [{"action": "block_device", "target": "02:00:00:00:aa:06", "ts": NOW - 2000}]}, f)
+        c = app.db_connect()
+        c.executescript(app.SCHEMA)
+        for t in ("normal_rules", "explanations", "acks", "alerts"):
+            c.execute(f"DELETE FROM {t}")
+        c.execute("INSERT INTO normal_rules(pattern, created) VALUES('anomaly|02:00:00:00:aa:02|h1', ?)", (NOW,))
+        for key, verdict in (("anomaly|02:00:00:00:aa:02|h2", "Harmless"), ("anomaly|02:00:00:00:aa:02|h3", "Probably harmless"),
+                             ("beacon|02:00:00:00:aa:05|192.0.2.3", "Worth a look"),
+                             ("new_device|02:00:00:00:aa:07", "Probably harmless"), ("new_device|02:00:00:00:aa:08", "Harmless"),
+                             ("new_device|02:00:00:00:aa:09", "Harmless")):
+            c.execute("INSERT INTO explanations(key, ts, status, text) VALUES(?, ?, 'done', ?)",
+                      (key, NOW, f"**Verdict:** {verdict}\n\n**In short:** ..."))
+        c.execute("INSERT INTO acks(key, ts) VALUES('anomaly|02:00:00:00:aa:02|h4', ?)", (NOW,))
+        c.execute("INSERT INTO alerts(ts, flow_id, sig_id, signature, rank) VALUES(?, 1, 2001, 'ET TEST something', 2)",
+                  (NOW - 500,))
+        c.commit()
+        o = app.alert_outcomes(c)
+        c.close()
+        T = {t["type"]: t for t in o["types"]}
+        an = T["anomaly"]
+        self.assertEqual((an["n"], an["false"], an["real"], an["acked"], an["open"]), (4, 3, 0, 1, 0))
+        self.assertTrue(an["noisy"])
+        self.assertEqual((T["beacon_ip"]["real"], T["beacon_ip"]["rate"]), (1, 0.0))
+        self.assertEqual(T["upload"]["by"], {"blocked": 1})
+        self.assertTrue(T["new_device"]["awareness"])
+        self.assertFalse(T["new_device"]["noisy"])
+        self.assertEqual(T["suricata"]["open"], 1)
+        self.assertNotIn("odd_port", T)
+        self.assertNotIn("sensor_ok", T)
+        self.assertEqual((o["total"]["n"], o["total"]["rate"]), (10, 0.6))
+
+
 if __name__ == "__main__":
     unittest.main()

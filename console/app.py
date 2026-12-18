@@ -1934,6 +1934,92 @@ def q_capture(c, p):
             "health": health(c)["pcap"]}
 
 
+VERDICT_RE = re.compile(r"Verdict:\**\s*(Probably harmless|Harmless|Worth a look|Concerning)", re.I)
+# Alerts that report an event for your awareness rather than a suspected problem: a new device, a UniFi sign-in or
+# change, new software, new places. "Harmless" is their usual, correct outcome, so they are never "noisy" and stay
+# out of the overall false-alarm rate (a "New device" alert is accurate even when Explain calls it harmless).
+AWARENESS_KINDS = {"new_device", "unifi_signin", "unifi_change", "unifi_mirror", "unifi_wan", "iot_new_domains",
+                   "iot_new_country", "new_software", "udm_blocked", "blocked_retrying", "vuln_device", "lan_learned"}
+
+
+def alert_outcomes(c, days=30):
+    """How each kind of alert turned out over the last `days`. Every alert above "info" (the analysis's findings,
+    and each Suricata rule the console shows) gets one outcome, your own judgment first:
+      false alarm: "It's normal", or Explain's verdict Harmless / Probably harmless (also the phone-alert check's);
+      real: a block on that device within a day of it, or Explain's Worth a look / Concerning;
+      acknowledged: handled without a verdict;  untouched: nothing yet.
+    The false-alarm rate is false / (false + real); a type is "noisy" at 50% or more of 3+ judged, except the
+    AWARENESS_KINDS, which report events rather than problems. Suricata alerts reach back as far as the console keeps
+    them (14 days)."""
+    since = time.time() - days * 86400
+    NAMES_DB.refresh()
+    items = []  # (key, type, title, device MAC, first, last, text)
+    try:
+        a = db_connect(ANALYZE_DB, ro=True)
+        rows = a.execute("SELECT key, kind, device, first, last, detail FROM findings WHERE last > ? "
+                         "AND severity != 'info' AND kind != 'sensor_ok'", (since,)).fetchall()
+        a.close()
+    except sqlite3.Error:
+        rows = []
+    for key, kind, dev, first, last, detail in rows:
+        title, text = finding_title(kind, detail)
+        typ = f"notice|{title}" if kind == "notice" else kind
+        mac = dev if MAC_RE.match(dev or "") else NAMES_DB.by_ip.get(dev or "")
+        items.append((key, typ, title, mac, first, last, text))
+    for sid, sig, first, last in c.execute("SELECT sig_id, signature, MIN(ts), MAX(ts) FROM alerts WHERE ts > ? "
+                                           "AND rank <= 3 GROUP BY sig_id", (since,)):
+        items.append((f"alert|{sid}", "suricata", "Suricata alert", None, first, last, sig))
+    verdicts = {}
+    for key, text in c.execute("SELECT key, text FROM explanations WHERE status = 'done'"):
+        m = VERDICT_RE.search(text or "")
+        if m:
+            verdicts[key] = m.group(1).lower()
+    acks, rules = ack_states(c), normal_rules(c)
+    try:
+        with open(RESPOND_STATE) as f:
+            blocks = [b for b in json.load(f).get("blocks") or [] if b.get("action") == "block_device"]
+    except (OSError, ValueError):
+        blocks = []
+    types = {}
+    for key, typ, title, mac, first, last, text in items:
+        t = types.setdefault(typ, {"type": typ, "title": title, "n": 0, "false": 0, "real": 0, "acked": 0,
+                                   "open": 0, "by": collections.Counter(), "false_examples": []})
+        t["n"] += 1
+        v = verdicts.get(key)
+        if normal_rule_for(rules, key):
+            out, why = "false", "it's normal"
+        elif mac and any(b.get("target") == mac and (first or 0) - 3600 <= (b.get("ts") or 0) <= (last or 0) + 86400
+                         for b in blocks):
+            out, why = "real", "blocked"
+        elif v in ("harmless", "probably harmless"):
+            out, why = "false", "explain: " + v
+        elif v in ("worth a look", "concerning"):
+            out, why = "real", "explain: " + v
+        elif key in acks:
+            out, why = "acked", None
+        else:
+            out, why = "open", None
+        t[out] += 1
+        if why:
+            t["by"][why] += 1
+        if out == "false" and len(t["false_examples"]) < 3:
+            t["false_examples"].append(f"{text[:140]} ({why})")
+    out = []
+    for t in types.values():
+        judged = t["false"] + t["real"]
+        t["awareness"] = t["type"] in AWARENESS_KINDS
+        t["rate"] = round(t["false"] / judged, 3) if judged else None
+        t["noisy"] = bool(not t["awareness"] and judged >= 3 and t["false"] / judged >= 0.5)
+        t["by"] = dict(t["by"])
+        out.append(t)
+    out.sort(key=lambda t: (t["awareness"], -t["false"], -t["n"]))
+    tot = {k: sum(t[k] for t in out) for k in ("n", "false", "real", "acked", "open")}
+    judged = sum(t["false"] + t["real"] for t in out if not t["awareness"])
+    tot["false_problems"] = sum(t["false"] for t in out if not t["awareness"])
+    tot["rate"] = round(tot["false_problems"] / judged, 3) if judged else None  # alerts about suspected problems only
+    return {"days": days, "since": since, "types": out, "total": tot}
+
+
 def q_status(c, p):
     h = dict(health(c))
     info = timers_info()
@@ -1959,6 +2045,7 @@ def q_status(c, p):
         except OSError:
             pass
     h["sizes"] = sizes
+    h["outcomes"] = cached("outcomes", 300, lambda: alert_outcomes(c))  # how each kind of alert turned out
     try:  # what the sensor reports, checked against other sources once a day (also for a monitor key)
         h["accuracy"] = json.load(open(ACCURACY))
     except (OSError, ValueError):

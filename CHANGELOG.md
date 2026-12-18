@@ -15,6 +15,10 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   radio's channel use, for 14 days (`<unifi>/wifi.db`); the 15-minute run adds Wi-Fi connects, disconnects and
   moves from UniFi's system log (the first run copies the 14 days UniFi still has).
 - The demo has a tablet whose video kept stopping on a far access point.
+- **How alerts turned out** (Status page, `/api/status` `outcomes`): for each kind of alert over 30 days, how many
+  were false alarms ("It's normal", or Explain's Harmless / Probably harmless), real (a block, or Explain's Worth a
+  look / Concerning), acknowledged or untouched, and its false-alarm rate. A type is marked noisy at half or more
+  of 3+ judged; alerts for your information (a new device, a sign-in, new software or places) never are.
 - **Notes on each device**: a Notes box on a device's page for what's worth knowing about it ("motion camera, only
   uploads when it sees motion", "offline on purpose"). Shown beside that device's alerts and findings and as a chip
   in Devices, given to Explain and the phone-alert check as context, and listed by `sudo ids-pi notes`.

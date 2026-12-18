@@ -13,7 +13,7 @@
  },
  "tx_packets": 0,
  "suricata": {
-  "ts": 1797620812.3208091,
+  "ts": 1797623906.7165077,
   "uptime": 518400,
   "kernel_packets": 81400000,
   "kernel_drops": 1210,
@@ -28,10 +28,10 @@
  "pcap": {
   "files": 330,
   "bytes": 118000000000.0,
-  "oldest": 1797413482.3208091,
-  "newest": 1797620782.3208091,
+  "oldest": 1797416576.7165077,
+  "newest": 1797623876.7165077,
   "starts_bytes": 31000000000.0,
-  "starts_oldest": 1797016042.3208091,
+  "starts_oldest": 1797019136.7165077,
   "budget": 120000000000.0,
   "starts_budget": 80000000000.0,
   "evidence": 2,
@@ -39,11 +39,11 @@
  },
  "intel": {
   "indicators": 141066,
-  "updated": 1797610042.3208091
+  "updated": 1797613136.7165077
  },
  "analyzer": {
-  "last": 1797619342.3208091,
-  "since": 1796843242.3208091
+  "last": 1797622436.7165077,
+  "since": 1796846336.7165077
  },
  "load": [
   0.8,
@@ -55,14 +55,14 @@
   "avail": 3900000000.0
  },
  "temp": 54.0,
- "db_oldest": 1797448042.3208091,
+ "db_oldest": 1797451136.7165077,
  "unifi": {
   "configured": true,
-  "last_run": 1797620442.3208091,
+  "last_run": 1797623536.7165077,
   "error": null
  },
  "backup": {
-  "last": 1797602842.3208091,
+  "last": 1797605936.7165077,
   "size": "412K"
  },
  "ssd": {
@@ -74,32 +74,32 @@
   "written_gb": 4120,
   "media_errors": 0,
   "model": "Example NVMe 256GB",
-  "ts": 1797620722.3208091
+  "ts": 1797623816.7165077
  },
  "timers": {
   "suricata-update.timer": {
-   "last": 1797619042.3208225,
-   "next": 1797622642.3208227
+   "last": 1797622136.7165265,
+   "next": 1797625736.716527
   },
   "ids-intel-update.timer": {
-   "last": 1797619042.3208246,
-   "next": 1797622642.320825
+   "last": 1797622136.7165291,
+   "next": 1797625736.7165308
   },
   "ids-analyze.timer": {
-   "last": 1797619042.3208256,
-   "next": 1797622642.3208258
+   "last": 1797622136.7165318,
+   "next": 1797625736.716532
   },
   "ids-report.timer": {
-   "last": 1797619042.320826,
-   "next": 1797622642.320826
+   "last": 1797622136.7165327,
+   "next": 1797625736.716533
   },
   "pcap-prune.timer": {
-   "last": 1797619042.3208265,
-   "next": 1797622642.3208265
+   "last": 1797622136.7165334,
+   "next": 1797625736.7165337
   },
   "ids-evidence.timer": {
-   "last": 1797619042.3208268,
-   "next": 1797622642.3208272
+   "last": 1797622136.716534,
+   "next": 1797625736.7165344
   }
  },
  "counts": {
@@ -111,7 +111,7 @@
  },
  "notices": [
   {
-   "ts": 1797613635.2736833,
+   "ts": 1797616727.6710012,
    "note": "DomainIntel::Malicious_Domain",
    "msg": "DNS lookup of cdn.bad-example.test, on the malicious-domain list (as bad-example.test)",
    "src": "192.168.60.13",
@@ -120,7 +120,7 @@
    "uid": "CcF4UFSycBtFxjx7QN"
   },
   {
-   "ts": 1797610035.2736833,
+   "ts": 1797613127.6710012,
    "note": "Scan::Address_Scan",
    "msg": "192.168.60.10 scanned at least 25 unique hosts on port 443/tcp in 0m5s",
    "src": "192.168.60.10",
@@ -129,7 +129,7 @@
    "uid": null
   },
   {
-   "ts": 1797548835.2736833,
+   "ts": 1797551927.6710012,
    "note": "SSL::Invalid_Server_Cert",
    "msg": "SSL certificate validation failed with (self signed certificate)",
    "src": "192.168.1.50",
@@ -140,7 +140,7 @@
  ],
  "intel_hits": [
   {
-   "ts": 1797606435.2736833,
+   "ts": 1797609527.6710012,
    "uid": "CEVHzsXxinL2en2rx8",
    "orig_h": "192.168.1.21",
    "resp_h": "198.51.100.66",
@@ -163,18 +163,18 @@
   "configured": true,
   "sent_24h": 3,
   "sent": [
-   1797617236.2220898,
-   1797613636.2220898,
-   1797600836.2220898
+   1797620328.735434,
+   1797616728.735434,
+   1797603928.735434
   ],
-  "last_sent": 1797617236.2220898,
-  "last_run": 1797620776.2220898,
+  "last_sent": 1797620328.735434,
+  "last_run": 1797623868.735434,
   "error": null
  },
  "sensor_events": [
   {
-   "first": 1797588436.2220898,
-   "last": 1797588436.2220898,
+   "first": 1797591528.735434,
+   "last": 1797591528.735434,
    "n": 1,
    "severity": "info",
    "kind": "sensor",
@@ -182,12 +182,69 @@
   }
  ],
  "sizes": {
-  "Console database": 16154624,
-  "Analysis database": 2088960
+  "Console database": 16166912,
+  "Analysis database": 2142208
+ },
+ "outcomes": {
+  "days": 30,
+  "since": 1795031936.7202482,
+  "types": [
+   {
+    "type": "suricata",
+    "title": "Suricata alert",
+    "n": 4,
+    "false": 0,
+    "real": 0,
+    "acked": 0,
+    "open": 4,
+    "by": {},
+    "false_examples": [],
+    "awareness": false,
+    "rate": null,
+    "noisy": false
+   },
+   {
+    "type": "decoy",
+    "title": "Something touched the decoy",
+    "n": 1,
+    "false": 0,
+    "real": 0,
+    "acked": 0,
+    "open": 1,
+    "by": {},
+    "false_examples": [],
+    "awareness": false,
+    "rate": null,
+    "noisy": false
+   },
+   {
+    "type": "anomaly",
+    "title": "Unusual behaviour",
+    "n": 1,
+    "false": 0,
+    "real": 0,
+    "acked": 0,
+    "open": 1,
+    "by": {},
+    "false_examples": [],
+    "awareness": false,
+    "rate": null,
+    "noisy": false
+   }
+  ],
+  "total": {
+   "n": 11,
+   "false": 0,
+   "real": 0,
+   "acked": 2,
+   "open": 9,
+   "false_problems": 0,
+   "rate": null
+  }
  },
  "accuracy": {
-  "ts": 1797602836.2220898,
-  "since": 1797516436.2220898,
+  "ts": 1797605928.735434,
+  "since": 1797519528.735434,
   "checks": [
    {
     "id": "conn_names",
@@ -230,5 +287,5 @@
  "sensor": "ids-pi",
  "version": "0.9.4",
  "latest": null,
- "now": 1797620842.3245654
+ "now": 1797623936.7215269
 }

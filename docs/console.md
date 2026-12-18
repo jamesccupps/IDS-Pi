@@ -127,7 +127,11 @@ each reaches and lists the files, each downloadable.
 
 The sensor itself: services, scheduled jobs (last and next run), the daily **accuracy checks** (what the sensor
 reports, put beside a second source, with how many disagree and what to expect; see
-[what things are called](design.md#what-things-are-called)), the watchdog's sensor events from the last 7 days, row
+[what things are called](design.md#what-things-are-called)), **how alerts turned out** over the last 30 days (per
+alert type: how many were false alarms, by your "It's normal" or Explain's Harmless / Probably harmless, how many
+were real, by a block or Explain's Worth a look / Concerning, and how many are still untouched; a type where half or
+more of 3+ judged alerts were false alarms is marked *noisy*, and alerts that report an event for your information,
+such as a new device, never are), the watchdog's sensor events from the last 7 days, row
 counts and database sizes, Zeek notices, threat-intel matches, and muted signatures.
 
 Another program, such as a monitoring hub, can read this page, Findings, Alerts and the Overview with a read-only

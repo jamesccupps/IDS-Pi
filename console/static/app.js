@@ -1351,6 +1351,7 @@ async function pageStatus() {
 </div>
     </div>
     ${accuracyCard(s.accuracy)}
+    ${outcomesCard(s.outcomes)}
     <div class="card" style="margin-top:14px"><h2>Sensor events <span class="r dim">the watchdog, every 5 minutes · last 7 days · short spikes are notes, lasting problems alert your phone</span></h2>${table([
       { h: "When", cls: "dim nowrap", f: r => tstr(r.last) + (r.n > 1 && r.first < r.last - 60 ? `<div class="faint">first ${tstr(r.first)}</div>` : "") },
       { h: "", f: r => r.kind === "sensor_ok" ? `<span class="chip ok">back to normal</span>` : r.severity === "info" ? `<span class="chip">note</span>` : `<span class="chip ${esc(r.severity)}">problem</span>` },
@@ -1447,6 +1448,24 @@ async function pageHelp() {
       <a href="https://github.com/${esc(FEAT.repo || "jamesccupps/IDS-Pi")}/issues" target="_blank" rel="noopener noreferrer">Report a problem</a></p>
       <p class="faint">IDS-Pi ${esc(FEAT.version || "")}${FEAT.latest ? ` · version ${esc(FEAT.latest)} is out: <code>sudo ids-pi update</code>` : ""}</p></div>
   </div>`;
+}
+
+/* How each kind of alert turned out: false alarms, real, acknowledged, untouched (last 30 days) */
+function outcomesCard(o) {
+  if (!o || !o.types || !o.types.length) return "";
+  const pct = r => r == null ? `<span class="faint">—</span>` : `${Math.round(r * 100)}%`;
+  const t = o.total;
+  return `<div class="card" style="margin-top:14px"><h2>How alerts turned out <span class="r dim">last ${o.days} days · ${fmtN(t.n)} alerts · ${t.rate == null ? "no verdicts yet" : pct(t.rate) + " of the judged problem alerts were false alarms"}</span></h2>
+    <div class="dim" style="margin-bottom:8px">A <b>false alarm</b> is one you marked <b>It's normal</b>, or that Explain (or the phone-alert check) called Harmless or Probably harmless. <b>Real</b> is one you blocked a device over, or that Explain called Worth a look or Concerning; <b>Ack'd</b> means acknowledged without a verdict. A type where half or more of 3+ judged alerts were false alarms is marked <b>noisy</b>: that check needs fixing, not you. Alerts <b>for your information</b> (a new device, a sign-in, new software or places) report something that did happen; "harmless" is their usual answer, so they're never called noisy.</div>
+    ${table([
+      { h: "Alert type", s: x => x.title.toLowerCase(), f: x => `<b>${esc(x.title)}</b>${x.noisy ? ' <span class="chip medium">noisy</span>' : ""}${x.awareness ? ' <span class="chip">for your information</span>' : ""}${x.false_examples && x.false_examples.length ? `<div class="faint trunc" style="font-size:12px;max-width:280px" title="${esc(x.false_examples.join("\n"))}">e.g. ${esc(x.false_examples[0])}</div>` : ""}` },
+      { h: "Alerts", num: 1, s: x => x.n, f: x => fmtN(x.n) },
+      { h: "False", num: 1, s: x => x.false, f: x => x.false ? `<span title="${esc(Object.entries(x.by).filter(([k]) => !/worth|concern|blocked/.test(k)).map(([k, v]) => `${k}: ${v}`).join(", "))}">${fmtN(x.false)}</span>` : `<span class="faint">0</span>` },
+      { h: "Real", num: 1, s: x => x.real, f: x => x.real ? `<span title="${esc(Object.entries(x.by).filter(([k]) => /worth|concern|blocked/.test(k)).map(([k, v]) => `${k}: ${v}`).join(", "))}">${fmtN(x.real)}</span>` : `<span class="faint">0</span>` },
+      { h: "False %", num: 1, s: x => x.rate == null ? -1 : x.rate, f: x => pct(x.rate) },
+      { h: "Ack'd", num: 1, s: x => x.acked, f: x => x.acked ? fmtN(x.acked) : `<span class="faint">0</span>` },
+      { h: "Untouched", num: 1, s: x => x.open, f: x => x.open ? fmtN(x.open) : `<span class="faint">0</span>` },
+    ], o.types, { scroll: true, id: "outcomes" })}</div>`;
 }
 
 /* What the sensor reports, against other sources (ids-analyze's daily accuracy checks) */
