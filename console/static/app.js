@@ -526,7 +526,7 @@ function ackButtons(key, acked, snoozedUntil, normal, anyDevice, label) {
   return `<span class="acts"><button class="btn sm" data-ack="${esc(key)}" title="Hide it until it happens again">Acknowledge</button>
     <button class="btn sm ghost" data-ack="${esc(key)}" data-snooze="1" title="Hide it for an hour, even if it repeats">Snooze 1 h</button>
     <button class="btn sm ghost" data-ack="${esc(key)}" data-snooze="24" title="Hide it for a day, even if it repeats">1 day</button>
-    <button class="btn sm ghost" data-normal="${esc(key)}" data-any="${anyDevice ? 1 : ""}" data-label="${esc((label || "").slice(0, 200))}" title="Never alert about this again (a rule you can remove in Settings)">It's normal</button></span>`;
+    <button class="btn sm ghost" data-normal="${esc(key)}" data-any="${anyDevice ? 1 : ""}" data-label="${esc((label || "").slice(0, 200))}" title="${key.startsWith("anomaly|") ? "This much is normal for this device: up to twice as much won't alert again, more still will (a rule you can remove in Settings)" : "Never alert about this again (a rule you can remove in Settings)"}">It's normal</button></span>`;
 }
 document.addEventListener("click", async ev => {  // "It's normal": this device only, or any device
   const b = ev.target.closest("button[data-normal], button[data-normal-scope], button[data-unnormal], button[data-normal-cancel]");
@@ -544,7 +544,9 @@ document.addEventListener("click", async ev => {  // "It's normal": this device 
   }
   b.disabled = true;
   await post("/api/normal", { key: b.dataset.key || b.dataset.normal, scope: b.dataset.normalScope || "exact", label: b.dataset.label || "" })
-    .then(() => toast("Marked as normal: it won't alert again. Undo it here or in Settings."), failed("Couldn't save the rule"));
+    .then(() => toast((b.dataset.key || b.dataset.normal || "").startsWith("anomaly|")
+      ? "Marked as normal for this device: up to twice as much won't alert again, more still will. Undo it here or in Settings."
+      : "Marked as normal: it won't alert again. Undo it here or in Settings."), failed("Couldn't save the rule"));
   route();
 });
 document.addEventListener("click", async ev => {
@@ -1368,7 +1370,7 @@ async function pageHelp() {
       <li>Then decide:
         <ul><li><b>Acknowledge</b>: seen it; it comes back if it happens again.</li>
         <li><b>Snooze</b>: hide it for an hour or a day, even if it repeats.</li>
-        <li><b>It's normal</b>: never alert about this again (a rule you can remove in <a href="#/settings">Settings</a>).</li>
+        <li><b>It's normal</b>: never alert about this again (a rule you can remove in <a href="#/settings">Settings</a>). On <b>Unusual behaviour</b> it means "this much is normal for this device": up to twice as much stays quiet, more still alerts. Motion cameras and doorbells are judged against their own past clips, not the time of day.</li>
         <li>Really suspicious? Unplug the device or block it on your router, and keep its evidence (<b>Keep</b> on the Evidence page).</li></ul></li>
       <li><b>"Remote-control program in use"</b> while someone is on the phone with "support", "the bank" or "Microsoft": that is the scam. Hang up, close the program, and take the computer off the network. If you or someone you know set the program up, press <b>It's normal</b>.</li></ol></div>
     <div class="card help"><h2>How serious is it?</h2>

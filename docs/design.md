@@ -301,6 +301,22 @@ its usual value, **and** the forest agrees the hour is rarer than 99% of the dev
 are off). Baselines start after 36 active hours, the forest after 72; 28 days are kept. Without scikit-learn the
 baseline works alone. `tests/test_analyze.py` checks it on synthetic hours.
 
+The time of day isn't everything. A number isn't unusual when the device reaches it in at least one hour in ten at
+any time of day (its own range), and a volume that isn't risky in itself (downloads, connections, destinations,
+lookups) isn't unusual below what the device has done in an hour before: a TV's films, a PC's game downloads.
+Uploads, failed attempts, new places and countries keep the time-of-day view, so a 3 AM upload still stands out.
+Every alert says the device's most in an hour before.
+
+**Devices that follow events, not the clock.** Motion cameras, doorbells and their sync modules (Blink, Ring,
+Arlo, Wyze, Eufy, SimpliSafe, or "doorbell" / "camera" in UniFi's name, hostname or maker) upload a clip when
+something moves, which is not at the same time every day. They are judged against all their hours, without the
+time of day (in the forest too), and only above 1.5× their own 95th percentile; the alert says so ("It's a motion
+camera: ..."). On a test network this, and the own-range rule, took 28 days of alerts from 31 to 20 without adding
+one.
+
+**"It's normal" on an Unusual-behaviour alert** means "this much is normal for this device": the model reads those
+rules from the console and keeps quiet up to twice as much; more still alerts.
+
 ## Alerts you can trust
 
 The first weeks on a real network were mostly about false alarms. What changed:

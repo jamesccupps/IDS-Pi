@@ -91,6 +91,18 @@ MIN_ABS = {"out": 20e6, "inb": 300e6, "conns": 300, "dests": 20, "ports": 6, "cc
            "dns": 400, "nx": 40, "newd": 10}   # an hour must reach this before it can count as unusual
 RISKY = {"out", "ports", "failed", "lpeers", "ccs", "nx", "newd"}  # exfiltration, scanning, malware-ish shapes
 MIN_HIST, MIN_FOREST, HIST_DAYS, Z_FLAG = 36, 72, 28, 4.0
+OWN_RANGE_Q = 0.90       # a number the device reaches in at least one hour in ten, at any time of day, is its own
+                         # normal, whatever the hour
+EVENT_RANGE_Q, EVENT_MARGIN = 0.95, 1.5  # an event-driven device (EVENT_KINDS): above 1.5x its own 95th percentile
+NORMAL_MARGIN = 2.0      # after "It's normal" on an Unusual-behaviour alert: only twice that much alerts again
+CONSOLE_DB = SITE.path("console", "console.db")  # the console's "It's normal" rules (read only)
+# Devices whose activity follows events, not the clock: a motion camera uploads a clip when something moves, which
+# is not at the same time every day. Matched on UniFi's name, hostname and maker. They are judged against all their hours, without the time of day, and the alert says why.
+EVENT_KINDS = [
+    ("motion camera", re.compile(r"blink|\bring\b|arlo|wyze|eufy|simplisafe|doorbell|\bcamera\b(?!.*light)", re.I),
+     "it uploads clips when something moves, at any hour, so it is judged against its own past clips, not the time "
+     "of day"),
+]
 ESTABLISHED = {"SF", "S1", "S2", "S3", "RSTO", "RSTR"}
 FAILED = {"S0", "REJ", "RSTOS0", "RSTRH", "SH", "SHR", "OTH"}
 COMMON_PORTS = {53, 80, 123, 443, 853, 993, 995, 465, 587, 5228, 5223, 3478, 3479, 3480, 3481, 19302, 19303, 19304,
@@ -2904,10 +2916,11 @@ def accuracy_report(c, names, since):
     svc_examples = []
     events = []
     try:
-        for line in open(UNIFI_EVENTS):
-            e = json.loads(line)
-            if e.get("ts", 0) >= since and e.get("src") and e.get("dst"):
-                events.append(e)
+        with open(UNIFI_EVENTS) as fh:
+            for line in fh:
+                e = json.loads(line)
+                if e.get("ts", 0) >= since and e.get("src") and e.get("dst"):
+                    events.append(e)
     except (OSError, ValueError):
         pass
     want = {(e["src"], e["dst"]) for e in events} | {(e["dst"], e["src"]) for e in events}
@@ -3105,6 +3118,42 @@ def fmt_feature(k, v):
     return f"{v:.0f}"
 
 
+def device_kind(names, dev):
+    """(kind, why) for a device whose activity follows events (EVENT_KINDS), from UniFi's record; else (None, None)."""
+    e = (getattr(names, "by_mac", None) or {}).get(dev) or {}
+    text = " ".join(str(e.get(k) or "") for k in ("name", "hostname", "oui"))
+    for kind, rx, why in EVENT_KINDS:
+        if text.strip() and rx.search(text):
+            return kind, why
+    return None, None
+
+
+def normal_allowances(c):
+    """{(device, feature): the most marked normal} from the console's "It's normal" rules on Unusual-behaviour
+    alerts (their keys name the device and the hour; the hour's scores say what was unusual). Such a rule matches
+    only its own hour, which never comes again: this is what makes the button mean something."""
+    out = {}
+    try:
+        k = sqlite3.connect(f"file:{CONSOLE_DB}?mode=ro", uri=True, timeout=10)
+        pats = [r[0] for r in k.execute("SELECT pattern FROM normal_rules WHERE pattern LIKE 'anomaly|%'")]
+        k.close()
+    except sqlite3.Error:
+        return out
+    for pat in pats:
+        parts = pat.split("|", 2)
+        if len(parts) != 3:
+            continue
+        row = c.execute("SELECT reasons FROM scores WHERE device=? AND hour=?", (parts[1], parts[2])).fetchone()
+        try:
+            reasons = json.loads(row[0]).get("reasons") or [] if row else []
+        except ValueError:
+            reasons = []
+        for feat, raw, *_ in reasons:
+            key = (parts[1], feat)
+            out[key] = max(out.get(key, 0), raw or 0)
+    return out
+
+
 def learn(c, names):
     """Score each device's new hours against its own history; flag what's far outside it (see FEATURES).
 
@@ -3113,6 +3162,11 @@ def learn(c, names):
     device's earlier hours (11 numbers + time of day) says how rare the whole hour is. An hour is flagged when a number
     is far above normal (z >= 4), big enough to matter (MIN_ABS) and at least 3x its usual, and the forest agrees it
     is rarer than 99% of the device's history (or two numbers are off). Score 0-100 for the console's chart.
+    A number is not unusual when the device reaches it in at least one hour in ten at any time of day (its own range,
+    OWN_RANGE_Q), when it is a volume (not one of RISKY) the device has topped before at some hour, or when you
+    marked as much normal before (normal_allowances). Devices whose activity follows
+    events (EVENT_KINDS, motion cameras) are judged against all their hours, without the time of day, above 1.5x
+    their own 95th percentile, and the alert says so.
     """
     import math
     try:
@@ -3128,13 +3182,16 @@ def learn(c, names):
     for h, d, ip, endt, hod, f in rows:
         by_dev[d].append((h, ip, endt, hod, json.loads(f)))
     n_scored = n_flagged = 0
+    allow = normal_allowances(c)
     for dev, items in by_dev.items():
+        kind, kind_why = device_kind(names, dev)
         logs = [[math.log1p(max(0.0, it[4].get(k, 0))) for k in FEATURES] for it in items]
-        tod = [[math.sin(2 * math.pi * it[3] / 24), math.cos(2 * math.pi * it[3] / 24)] for it in items]
+        tod = [[math.sin(2 * math.pi * it[3] / 24), math.cos(2 * math.pi * it[3] / 24)] if not kind else []
+               for it in items]  # an event-driven device: the time of day says nothing
         todo = [i for i, it in enumerate(items) if (it[0], dev) not in scored]
         done = [i for i in range(len(items)) if (items[i][0], dev) in scored]
         forest = train = None
-        if np is not None and todo and len(done) >= MIN_FOREST:
+        if np is not None and todo and len(done) >= MIN_FOREST:  # (tod is empty for an event-driven device)
             X = np.array([logs[i] + tod[i] for i in done])
             forest = IsolationForest(n_estimators=100, random_state=7).fit(X)
             train = np.sort(forest.score_samples(X))
@@ -3146,7 +3203,7 @@ def learn(c, names):
                           (h, dev, endt, None, 0, json.dumps({"learning": len(hist)})))
                 continue
             same = [j for j in hist if items[j][3] // 4 == hod // 4]
-            base = same if len(same) >= 6 else hist
+            base = same if len(same) >= 6 and not kind else hist
             zs, reasons = {}, []
             for fi, k in enumerate(FEATURES):
                 vals = [logs[j][fi] for j in base]
@@ -3156,7 +3213,18 @@ def learn(c, names):
                 zs[k] = z
                 raw, usual = vec.get(k, 0), math.expm1(med)
                 if z >= Z_FLAG and raw >= MIN_ABS[k] and raw >= 3 * max(usual, 1):
-                    reasons.append((z, k, raw, usual))
+                    every = sorted(math.expm1(logs[j][fi]) for j in hist)
+                    top = every[-1] if every else 0
+                    own = every[min(len(every) - 1, int(OWN_RANGE_Q * len(every)))] if every else 0
+                    if kind:
+                        own = EVENT_MARGIN * every[min(len(every) - 1, int(EVENT_RANGE_Q * len(every)))]
+                    if raw <= own:
+                        continue  # it does this often enough, at some hour: its own normal
+                    if k not in RISKY and raw <= top:
+                        continue  # a volume it has topped before, at some hour (a TV's evening films)
+                    if raw <= NORMAL_MARGIN * allow.get((dev, k), 0):
+                        continue  # you marked as much normal before
+                    reasons.append((z, k, raw, usual, top))
             # score: how unusual by the stronger view; a normal hour sits near 0 (z <= 2, forest percentile >= 5%)
             s1 = min(100.0, max(0.0, (max(zs.values()) - 2) * 25))
             pct = None
@@ -3171,15 +3239,22 @@ def learn(c, names):
             flag = bool(reasons) and (rare or len(reasons) >= 2)
             c.execute("INSERT OR REPLACE INTO scores VALUES(?,?,?,?,?,?)", (
                 h, dev, endt, score, int(flag),
-                json.dumps({"pct": pct, "reasons": [[k, raw, round(usual, 1), round(z, 1)] for z, k, raw, usual in reasons[:4]]})))
+                json.dumps({"pct": pct, "kind": kind, "reasons": [[k, raw, round(usual, 1), round(z, 1)]
+                                                                  for z, k, raw, usual, top in reasons[:4]]})))
             n_scored += 1
             if flag:
                 n_flagged += 1
-                sev = "medium" if any(k in RISKY for _, k, _, _ in reasons) else "low"
+                sev = "medium" if any(r[1] in RISKY for r in reasons) else "low"
                 lt = time.localtime(endt - 1800)  # "Sat 3 AM" (no %-I: glibc only)
                 when = f"{time.strftime('%a', lt)} {int(time.strftime('%I', lt))} {time.strftime('%p', lt)}"
-                text = "; ".join(PHRASE[k].format(v=fmt_feature(k, raw)) + f" (usually ~{fmt_feature(k, usual)} "
-                                 "around this time)" for _, k, raw, usual in reasons[:3])
+                if kind:
+                    text = "; ".join(PHRASE[k].format(v=fmt_feature(k, raw)) + f" (usually ~{fmt_feature(k, usual)}"
+                                     f" an hour, its most in an hour before: {fmt_feature(k, top)})"
+                                     for _, k, raw, usual, top in reasons[:3]) + f". It's a {kind}: {kind_why}"
+                else:
+                    text = "; ".join(PHRASE[k].format(v=fmt_feature(k, raw)) + f" (usually ~{fmt_feature(k, usual)} "
+                                     f"around this time, its most in an hour before: {fmt_feature(k, top)})"
+                                     for _, k, raw, usual, top in reasons[:3])
                 finding(c, sev, "anomaly", dev, f"{names.label(dev, ip)} behaved unusually ({when}): {text}",
                         key=f"anomaly|{dev}|{h}")
         parts = {}

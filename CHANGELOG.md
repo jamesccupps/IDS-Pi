@@ -38,6 +38,11 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
 - **Device names.** A device UniFi doesn't know no longer takes the name UniFi lists at its address; by address,
   the client UniFi sees connected now wins over an old one's last address. Same in the console.
 - **Scans** leave out name lookups and discovery (DNS, NetBIOS, mDNS, LLMNR, SSDP, WS-Discovery).
+- **Unusual behaviour** knows its devices better. Motion cameras and doorbells (they upload when something moves,
+  not on a schedule) are judged against their own past clips, not the time of day, and the alert says so. A number
+  the device reaches in one hour in ten at any time, or a download smaller than one it made before, is no longer
+  unusual; every alert gives the device's most in an hour before. "It's normal" on one of these alerts now works:
+  it used to save a rule for that one hour, which never comes again; now up to twice as much stays quiet.
 - **Console:** connections are named the same way (it also used any device's latest lookup); a UniFi block's
   outside address is named by the blocked device's own lookup, matched exactly (1.2.3.4 no longer matches
   11.2.3.45), and so is the lookup search by address. ARP sweeps say "silent for the past 7 days", not "unused".

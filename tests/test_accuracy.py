@@ -4,7 +4,7 @@ that serves many sites. Names carry over from an earlier hour; a device UniFi do
 device's name; check-ins are named by the device's own lookups; lookups and discovery aren't scans; an IoT device
 only "reaches" what answered; uploads over Tailscale say so; brief contacts with remote-control services are worded
 as contacts, and a burst of them from one program as a test."""
-import collections, datetime as dt, gzip, json, os, sys, time, unittest
+import collections, datetime as dt, gzip, json, os, sqlite3, sys, time, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import PC, PC_MAC, doc_public, load, make_site  # noqa: E402
@@ -264,6 +264,82 @@ class AccuracyReport(Base):
         if os.name != "nt":
             self.assertEqual(oct(os.stat(ida.ACCURACY).st_mode & 0o777), "0o644")
         self.assertTrue(any("1 of 3 disagree" in x for x in ida.accuracy_lines(rep)))
+
+
+class LearningModel(Base):
+    """A device's own range, event-driven devices (motion cameras), and "It's normal" that sticks."""
+    CAM, TVM = "02:00:00:00:28:21", "02:00:00:00:28:22"
+
+    def setUp(self):
+        super().setUp()
+        for t in ("feat", "scores"):
+            self.c.execute(f"DELETE FROM {t}")
+        self.c.commit()
+        self.names = ida.Names()
+        self.names.by_mac = {self.CAM: {"name": "Shed Camera", "hostname": "Blink DHCP", "oui": "", "ip": CAM},
+                             self.TVM: {"name": "Living Room TV", "hostname": "", "oui": "", "ip": "192.168.1.54"}}
+
+    def feat(self, dev, n, end, **f):
+        v = {k: 0 for k in ida.FEATURES}
+        v.update(f)
+        hod = time.localtime(end - 1800).tm_hour
+        self.c.execute("INSERT OR REPLACE INTO feat VALUES(?,?,?,?,?,?,?,?)",
+                       (f"h{dev}{n}", dev, "192.168.60.21", end, hod, 0, 3600, json.dumps(v)))
+
+    def anomalies(self, dev):
+        return self.c.execute("SELECT key, detail FROM findings WHERE kind='anomaly' AND device=?", (dev,)).fetchall()
+
+    def test_kinds(self):
+        self.assertEqual(ida.device_kind(self.names, self.CAM)[0], "motion camera")
+        self.assertEqual(ida.device_kind(self.names, self.TVM), (None, None))
+        lights = type("N", (), {"by_mac": {"x": {"name": "Porch Camera Lights"}}})()
+        self.assertEqual(ida.device_kind(lights, "x"), (None, None))
+
+    def test_own_range_context_and_its_normal(self):
+        import random
+        rnd = random.Random(7)
+        t0 = NOW - 20 * 86400
+        for n in range(60):  # a camera: heartbeats, a motion clip one hour in six at any hour; a TV: one 6 GB evening
+            self.feat(self.CAM, n, t0 + n * 5 * 3600,
+                      out=rnd.choice([1e6, 2e6, 3e6, 2e6, 1e6, 25e6 + n * 2e5]), conns=20)
+            self.feat(self.TVM, n, t0 + n * 5 * 3600, inb=6e9 if n == 30 else 3e5, conns=30)
+        self.c.commit()
+        ida.learn(self.c, self.names)
+        self.c.execute("DELETE FROM findings WHERE kind='anomaly'")
+        self.feat(self.CAM, 61, NOW - 600, out=36e6, conns=20)
+        self.feat(self.TVM, 61, NOW - 600, inb=2e9, conns=30)
+        self.c.commit()
+        ida.learn(self.c, self.names)
+        self.assertEqual(self.anomalies(self.CAM), [], "a big clip within its own range")
+        self.assertEqual(self.anomalies(self.TVM), [], "less than it downloaded before")
+        self.feat(self.CAM, 62, NOW + 3000, out=400e6, conns=20)
+        self.c.commit()
+        ida.learn(self.c, self.names)
+        f = self.anomalies(self.CAM)
+        self.assertEqual(len(f), 1, f)
+        self.assertIn("It's a motion camera", f[0][1])
+        self.assertIn("its most in an hour before", f[0][1])
+        self.assertNotIn("around this time", f[0][1])
+        kdb = os.path.join(ROOT, "console-normal.db")
+        k = sqlite3.connect(kdb)
+        k.execute("CREATE TABLE normal_rules(id INTEGER PRIMARY KEY, pattern TEXT UNIQUE, created REAL, user TEXT, "
+                  "label TEXT, hits INTEGER, last_hit REAL)")
+        k.execute("INSERT INTO normal_rules(pattern, created) VALUES(?, ?)", (f[0][0], NOW))
+        k.commit()
+        k.close()
+        old, ida.CONSOLE_DB = ida.CONSOLE_DB, kdb
+        try:
+            self.assertEqual(ida.normal_allowances(self.c).get((self.CAM, "out")), 400e6)
+            self.feat(self.CAM, 63, NOW + 6600, out=700e6, conns=20)
+            self.c.commit()
+            ida.learn(self.c, self.names)
+            self.assertEqual(len(self.anomalies(self.CAM)), 1, "up to twice what was marked normal: quiet")
+            self.feat(self.CAM, 64, NOW + 10200, out=2e9, conns=20)
+            self.c.commit()
+            ida.learn(self.c, self.names)
+            self.assertEqual(len(self.anomalies(self.CAM)), 2, "more than that alerts again")
+        finally:
+            ida.CONSOLE_DB = old
 
 
 if __name__ == "__main__":
