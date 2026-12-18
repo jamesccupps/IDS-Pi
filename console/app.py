@@ -328,6 +328,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS tails(path TEXT PRIMARY KEY, ino INTEGER, off INTEGER);
 CREATE TABLE IF NOT EXISTS ingested(path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS device_notes(mac TEXT PRIMARY KEY, note TEXT, updated REAL, user TEXT);
 CREATE TABLE IF NOT EXISTS conn(uid TEXT PRIMARY KEY, ts REAL, orig_h TEXT, orig_p INTEGER, resp_h TEXT, resp_p INTEGER,
   proto TEXT, service TEXT, duration REAL, orig_bytes INTEGER, resp_bytes INTEGER, state TEXT, history TEXT,
   orig_pkts INTEGER, resp_pkts INTEGER, community_id TEXT, orig_mac TEXT, resp_mac TEXT, vlan INTEGER,
@@ -1350,6 +1351,20 @@ def explain_facts(b):
     """The item as the page sent it, plus the Suricata rule text when it names one."""
     facts = {k: (v if isinstance(v, (int, float)) else str(v)[:2000]) for k, v in (b.get("facts") or {}).items()
              if isinstance(v, (str, int, float)) and v not in ("",)}
+    try:  # your own notes on the devices this item names (its key and facts: MACs, home addresses)
+        k = db_connect()
+        notes = device_notes(k)
+        k.close()
+    except sqlite3.Error:
+        notes = {}
+    if notes:
+        text = (str(b.get("key") or "") + " " + " ".join(str(v) for v in facts.values())).lower()
+        macs = set(re.findall(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", text))
+        NAMES_DB.refresh()
+        macs |= {NAMES_DB.by_ip[ip] for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text) if ip in NAMES_DB.by_ip}
+        found = [(m, notes[m]["text"]) for m in sorted(macs) if m in notes]
+        if found:
+            facts["owner_notes_on_these_devices"] = "; ".join(f"{NAMES_DB.name(m) or m}: {t}" for m, t in found)[:2000]
     if facts.get("sid"):
         try:
             rule = find_rule(int(facts["sid"]))
@@ -1368,6 +1383,33 @@ def normal_rules(c):
         return [dict(r) for r in c.execute("SELECT * FROM normal_rules ORDER BY created DESC")]
     except sqlite3.Error:
         return []
+
+
+def device_notes(c):
+    """{mac: {"text", "updated", "user"}}: what you wrote about your own devices on their pages. Shown there and
+    beside their alerts and findings, given to Explain and the phone-alert check, and listed by
+    `sudo ids-console notes`."""
+    try:
+        return {r[0]: {"text": r[1], "updated": r[2], "user": r[3]}
+                for r in c.execute("SELECT mac, note, updated, user FROM device_notes")}
+    except sqlite3.Error:
+        return {}
+
+
+def notes_cli(argv):
+    """`sudo ids-console notes`: every device note, newest first (for you, or a program reading the sensor)."""
+    c = db_connect(ro=True)
+    notes = device_notes(c)
+    c.close()
+    if not notes:
+        print("No device notes yet. Add one on a device's page in the console (Notes).")
+        return 0
+    for mac, n in sorted(notes.items(), key=lambda kv: -(kv[1]["updated"] or 0)):
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(n["updated"] or 0))
+        print(f"{NAMES_DB.name(mac) or '(no name)'} [{mac}]  {when}{' by ' + n['user'] if n['user'] else ''}")
+        for line in (n["text"] or "").splitlines() or [""]:
+            print("    " + line)
+    return 0
 
 
 def rule_matches(pattern, key):
@@ -1524,6 +1566,10 @@ def attention(c, since, include_acked=False):
         it["any_device"] = can_widen(it["key"])
         if r or it.get("blocked"):
             it["acked"] = True  # out of "Needs a look", listed with the acknowledged ones
+    notes = device_notes(c)
+    for it in items:
+        if it.get("device_mac") in notes:
+            it["device_note"] = notes[it["device_mac"]]["text"]
     if not include_acked:
         items = [it for it in items if not it["acked"]]
     rank = {"high": 0, "medium": 1, "low": 2}
@@ -1588,12 +1634,15 @@ def q_findings(c, p):
     if p.get("all") != "1":
         rows = [r for r in rows if r["severity"] != "info"]
     ips = device_ips()
+    notes = device_notes(c)
     for r in rows:
         r["title"], r["detail"] = finding_title(r["kind"], r["detail"])
         dev = r["device"] or ""
         r["device_name"] = (NAMES_DB.name(mac=dev) if MAC_RE.match(dev) else NAMES_DB.name(ip=dev)) if dev else None
         r["device_mac"] = dev if MAC_RE.match(dev) else (NAMES_DB.by_ip.get(dev) if dev else None)
         r["device_ip"] = ips.get(dev) or (dev if is_ip(dev) else None)
+        if r["device_mac"] in notes:
+            r["device_note"] = notes[r["device_mac"]]["text"]
     return {"findings": rows, "now": now}
 
 
@@ -1747,7 +1796,8 @@ def q_device(c, p):
         ips = [p["ip"]]
     ph = ",".join("?" * len(ips)) or "''"
     d = {"mac": mac, "ips": ips, "name": device_label(mac, ips[0] if ips else None),
-         "vendor": NAMES_DB.by_mac.get(mac, {}).get("oui", ""), "net": net_of(ips[0]) if ips else None}
+         "vendor": NAMES_DB.by_mac.get(mac, {}).get("oui", ""), "net": net_of(ips[0]) if ips else None,
+         "note": device_notes(c).get(mac)}
     hs = int(since // 3600 * 3600)
     d["hourly"] = [dict(r) for r in c.execute("""SELECT hour, SUM(up) up, SUM(down) down, SUM(n) n FROM roll_dev
         WHERE mac=? AND hour >= ? GROUP BY hour ORDER BY hour""", (mac, hs))]
@@ -2966,6 +3016,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     c.execute("INSERT OR REPLACE INTO muted VALUES(?,?,?)", (int(b["sig_id"]), time.time(),
                                                                             b.get("signature", "")))
+            elif route == "/api/device-note":  # {mac, note}: your own note on a device ("" removes it)
+                mac = str(b.get("mac") or "").lower()
+                if not MAC_RE.match(mac):
+                    raise ValueError("bad device")
+                note = str(b.get("note") or "").strip()[:2000]
+                if note:
+                    c.execute("INSERT OR REPLACE INTO device_notes VALUES(?,?,?,?)", (mac, note, time.time(), self.user()))
+                else:
+                    c.execute("DELETE FROM device_notes WHERE mac=?", (mac,))
             elif route == "/logout":
                 m = re.search(r"ids_session=([A-Za-z0-9_-]+)", self.headers.get("Cookie", ""))
                 if m:
@@ -3073,6 +3132,8 @@ if __name__ == "__main__":
         sys.exit(monitor_key_cli(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] == "health":
         sys.exit(health_cli(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == "notes":
+        sys.exit(notes_cli(sys.argv[2:]))
     elif len(sys.argv) > 2 and sys.argv[1] == "dev":
         dev(int(sys.argv[2]))
     elif len(sys.argv) > 1 and sys.argv[1] == "demo":

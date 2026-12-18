@@ -816,7 +816,7 @@ document.addEventListener("click", async ev => {
 
 function attentionList(items, acked) {
   const one = it => `<div class="it ${it.severity}">${sevChip(it.severity)}
-    <div><div class="tt">${it.type === "alert" ? `<a href="#/alerts?sig=${it.sig_id}&sev=0">${esc(it.title)}</a>` : it.type === "finding" ? `<a href="#/findings">${esc(it.title)}</a>` : esc(it.title)}</div><div class="dd">${esc(it.detail)}</div>
+    <div><div class="tt">${it.type === "alert" ? `<a href="#/alerts?sig=${it.sig_id}&sev=0">${esc(it.title)}</a>` : it.type === "finding" ? `<a href="#/findings">${esc(it.title)}</a>` : esc(it.title)}</div><div class="dd">${esc(it.detail)}</div>${noteLine(it.device_note)}
     <div style="margin-top:6px">${it.blocked ? `<span class="acts"><span class="chip ok" title="Your UniFi rule &quot;${esc(it.blocked)}&quot; blocks this device and the capture shows nothing got through">blocked by your UniFi rule</span></span>` : ackButtons(it.key, it.acked, it.snoozed_until, it.normal, it.any_device, `${it.title}: ${it.detail}`)} ${it.blocked ? "" : blockMenu(it.device_mac || it.device, "", it.detail, it.title)} ${explainButton({ what: it.type === "alert" ? "Suricata alert (needs attention)" : it.type, title: it.title, detail: it.detail, severity: it.severity, times: it.n, when: tstr(it.ts), sid: it.sig_id || "" }, it.key)}</div></div>
     <div class="dim nowrap" title="${tstr(it.ts)}">${it.n > 1 ? it.n + "× · " : ""}${ago(it.ts)}</div></div>`;
   const head = items.length ? `<div class="att">${items.map(one).join("")}</div>`
@@ -920,7 +920,7 @@ async function pageFindings() {
   rows.sort((a, b) => rank[a.severity] - rank[b.severity] || b.last - a.last);
   const isMac = d => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(d || "");
   const one = f => `<div class="it ${esc(f.severity)}">${sevChip(f.severity)}
-    <div><div class="tt">${esc(f.title || f.kind.replace(/_/g, " "))}</div><div class="dd">${esc(f.detail)}</div>
+    <div><div class="tt">${esc(f.title || f.kind.replace(/_/g, " "))}</div><div class="dd">${esc(f.detail)}</div>${noteLine(f.device_note)}
       <div class="row">${ackButtons(f.key, f.acked, f.snoozed_until, f.normal, f.any_device, `${f.title || f.kind}: ${f.detail}`)}
         ${blockMenu(f.device_mac || (isMac(f.device) ? f.device : ""), f.device_name, f.detail, f.title || f.kind)}
         ${isMac(f.device) ? `<a class="btn sm ghost" href="#/device/${encodeURIComponent(f.device)}${f.kind === "anomaly" ? "?tab=Behaviour" : ""}">Open ${esc(f.device_name || "the device")}</a>` : ""}
@@ -1065,6 +1065,11 @@ async function healthTab(mac, hours, el) {
   stackChart($("#hchart"), h.rows, [["down", "var(--down)", "Download"]], { label: x => tshort(x.t), height: 140 });
 }
 
+function noteState(n) {  // "saved 2 h ago by admin" under a device's Notes
+  return n ? `saved ${ago(n.updated)}${n.user ? " by " + esc(n.user) : ""}` : "no note";
+}
+const noteLine = text => text ? `<div class="dim" style="font-size:12.5px;margin-top:2px">Your note: ${esc(text)}</div>` : "";
+
 async function pageDevice(mac) {
   const hours = +pref("hours", 24);
   main().innerHTML = loading();
@@ -1090,8 +1095,21 @@ async function pageDevice(mac) {
       <div class="card stat"><span class="l">Uploaded</span><span class="v">${fmtB(up)}</span><span class="s">${fmtN(n)} connections</span></div>
       <div class="card stat"><span class="l">Alerts · findings</span><span class="v">${d.alerts.filter(a => a.rank <= 3).length} · ${d.findings.length}</span><span class="s">${d.countries.length} countries · ${d.dests.length} destinations</span></div>
     </div>
+    <div class="card" style="margin-top:14px"><h2>Notes <span class="r dim" id="dnote-state">${noteState(d.note)}</span></h2>
+      <textarea class="in" id="dnote" rows="3" maxlength="2000" style="width:100%;resize:vertical" placeholder="Anything worth knowing about this device: what it is, whose it is, what's normal for it. E.g. &quot;Motion camera: only uploads when it sees motion&quot;, &quot;offline on purpose&quot;.">${esc(d.note ? d.note.text : "")}</textarea>
+      <div style="margin-top:6px;display:flex;gap:10px;align-items:center"><button class="btn sm" id="dnote-save">Save note</button><span class="dim" style="font-size:12.5px">Shown beside this device's alerts; Explain and the phone-alert check read it too.</span></div></div>
     <div class="card" style="margin-top:14px"><h2>Internet traffic by hour</h2><div id="dh"></div></div>
     <div class="card" style="margin-top:14px"><div class="tabs" id="tabs"></div><div id="tab"></div></div>`;
+  $("#dnote-save").onclick = async () => {
+    const b = $("#dnote-save"), text = $("#dnote").value.trim();
+    b.disabled = true;
+    try {
+      await post("/api/device-note", { mac, note: text });
+      $("#dnote-state").textContent = text ? "saved just now" : "no note";
+      toast(text ? "Note saved." : "Note removed.");
+    } catch (e) { failed("Couldn't save the note")(e); }
+    b.disabled = false;
+  };
   stackChart($("#dh"), d.hourly, [["down", "var(--down)", "Download"], ["up", "var(--up)", "Upload"]]);
   const tabs = {
     "Destinations": () => table([
@@ -1419,6 +1437,7 @@ async function pageHelp() {
         <dt><code>sudo ids-pi passwd</code></dt><dd>the console password</dd>
         <dt><code>sudo ids-pi alerts</code></dt><dd>phone alerts through ntfy</dd>
         <dt><code>sudo ids-pi health NAME</code></dt><dd>a device's downloads beside its Wi-Fi, every 5 minutes (its page's Connection health tab)</dd>
+        <dt><code>sudo ids-pi notes</code></dt><dd>the notes you wrote on device pages (Notes, under a device's details)</dd>
         <dt><code>sudo ids-pi accuracy</code></dt><dd>the accuracy checks: what the sensor reports, against other sources (also on Status, daily)</dd>
       </dl></div>
     <div class="card help span2"><h2>More help</h2>

@@ -125,6 +125,7 @@ The Pi watches a copy of the link between your router and your main switch, and 
 | `sudo ids-pi alerts` | Phone alerts through ntfy |
 | `sudo ids-pi monitor-key NAME` | A read-only key for another program, such as a monitoring hub ([what it reads](docs/api.md)) |
 | `sudo ids-pi health DEVICE` | A device's downloads beside its Wi-Fi, every 5 minutes (`--at 20:30` for another time) |
+| `sudo ids-pi notes` | The notes you wrote on device pages in the console |
 | `sudo ids-pi accuracy` | The accuracy checks: what the sensor reports, against other sources, over the last 24 hours |
 | `sudo ids-pi uninstall` | Remove it (data stays unless `--purge`) |
 

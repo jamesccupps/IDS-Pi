@@ -69,8 +69,11 @@ addresses"); one that has no plain title yet keeps Zeek's name for it.
 
 Every device that talked through the link, by MAC, with its name (from UniFi or `names.json`, else its DHCP
 name), traffic, destinations, alerts and the learning model's score. Click a heading to sort by it (once more to
-turn the order round). Click a device for:
+turn the order round). A device you wrote a note on shows a **note** chip (hover for the note). Click a device for:
 
+- **Notes**: anything worth knowing about it (what it is, whose it is, what's normal for it: "motion camera, only
+  uploads when it sees motion", "offline on purpose"). Saved on the sensor, shown beside that device's alerts and
+  findings, given to Explain and the phone-alert check as your context, and listed by `sudo ids-pi notes`;
 - traffic by hour, its apps and destinations, connections still open;
 - **Behaviour**: the learning model's score for every hour and the device's usual values at each time of day;
 - **Connection health**: for "the video keeps stopping". Its internet downloads every 5 minutes (how many, how many

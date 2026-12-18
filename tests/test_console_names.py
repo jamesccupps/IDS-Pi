@@ -1,7 +1,8 @@
 """What the console calls things: a connection is named by its own TLS/HTTP name, else by its own device's lookup of
 one site within the hour, never by another device's; a device by whoever holds an address now, and never by address
 for a MAC UniFi doesn't know; the lookup search by an address matches that address only."""
-import json, os, sqlite3, sys, time, unittest
+import contextlib, io, json, os, sqlite3, sys, threading, time, unittest
+import urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import PC, load, make_site  # noqa: E402
@@ -71,6 +72,63 @@ class LookupSearch(unittest.TestCase):
             (NOW - 10, "u3", PC, "192.168.1.1", "c.example.com", "A", "NOERROR", "c.cdn.example 192.0.2.4")])
         got = sorted(r["query"] for r in app.q_dns(db, {"q": "192.0.2.4"})["dns"])
         self.assertEqual(got, ["a.example.com", "c.example.com"])
+
+
+class DeviceNotes(unittest.TestCase):
+    """Your notes on a device: saved through the console, beside its alerts, for Explain, and listed on the Pi."""
+    NOTE = "Motion camera: only uploads when it sees motion"
+
+    @classmethod
+    def setUpClass(cls):
+        c = app.db_connect()
+        c.executescript(app.SCHEMA)
+        c.commit()
+        c.close()
+        with open(app.NAMES, "w") as f:
+            json.dump({"02:00:00:00:aa:02": {"name": "Desk", "hostname": "", "ip": "192.168.1.50", "network": "LAN"}}, f)
+        cls.srv = app.Server(("127.0.0.1", 0), local_only=False, dev=True)  # the loopback test mode: no login
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def post(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_address[1]}{path}",
+                                     data=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
+                                     method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.read()
+            return e.code
+
+    def notes(self):
+        c = app.db_connect()
+        try:
+            return app.device_notes(c)
+        finally:
+            c.close()
+
+    def test_notes(self):
+        self.assertEqual(self.post("/api/device-note", {"mac": "02:00:00:00:AA:02", "note": self.NOTE}), 200)
+        self.assertEqual(self.post("/api/device-note", {"mac": "not-a-mac", "note": "x"}), 400)
+        self.assertEqual(self.notes()["02:00:00:00:aa:02"]["text"], self.NOTE)
+        c = app.db_connect()
+        self.assertEqual(app.investigate._owner_note(c, "02:00:00:00:aa:02"), self.NOTE)
+        c.close()
+        f = app.explain_facts({"key": "anomaly|02:00:00:00:aa:02|h1", "facts": {"detail": "Desk uploaded 21 MB"}})
+        self.assertEqual(f.get("owner_notes_on_these_devices"), "Desk: " + self.NOTE)
+        f = app.explain_facts({"key": "beacon|x|192.0.2.4", "facts": {"detail": "192.168.1.50 checks in"}})
+        self.assertIn(self.NOTE, f.get("owner_notes_on_these_devices", ""))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            app.notes_cli([])
+        self.assertIn("Desk [02:00:00:00:aa:02]", out.getvalue())
+        self.assertEqual(self.post("/api/device-note", {"mac": "02:00:00:00:aa:02", "note": " "}), 200)
+        self.assertEqual(self.notes(), {})
 
 
 if __name__ == "__main__":

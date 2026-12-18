@@ -15,6 +15,9 @@ All notable changes to IDS-Pi. Versions follow [semantic versioning](https://sem
   radio's channel use, for 14 days (`<unifi>/wifi.db`); the 15-minute run adds Wi-Fi connects, disconnects and
   moves from UniFi's system log (the first run copies the 14 days UniFi still has).
 - The demo has a tablet whose video kept stopping on a far access point.
+- **Notes on each device**: a Notes box on a device's page for what's worth knowing about it ("motion camera, only
+  uploads when it sees motion", "offline on purpose"). Shown beside that device's alerts and findings and as a chip
+  in Devices, given to Explain and the phone-alert check as context, and listed by `sudo ids-pi notes`.
 - **Accuracy checks, every day**: what the sensor reports, put beside a second source (a connection's own name,
   the capture, UniFi's own records), with how many disagree. On the Status page, in the daily report, in
   `/api/status` (`accuracy`), and `sudo ids-pi accuracy` any time.

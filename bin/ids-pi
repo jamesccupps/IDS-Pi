@@ -9,6 +9,7 @@
   sudo ids-pi monitor-key a read-only key for another program, such as a monitoring hub (docs/api.md)
   sudo ids-pi health X    a device's downloads beside its Wi-Fi, every 5 minutes ("why does the video stop?")
   sudo ids-pi accuracy    the accuracy checks: what the sensor reports, against other sources (last 24 hours)
+  sudo ids-pi notes       the notes you wrote on device pages in the console
   sudo ids-pi alerts      set up phone alerts (ntfy)
   sudo ids-pi uninstall   remove IDS-Pi (your data stays unless you add --purge)
   ids-pi version
@@ -710,6 +711,7 @@ def main():
     h.add_argument("--at", help='centre on this time instead: "18:50" (today) or "2026-01-31 18:50"')
     h.add_argument("--span", type=float, help="minutes around --at (default 60)")
     sub.add_parser("accuracy", help="the accuracy checks: what the sensor reports, against other sources")
+    sub.add_parser("notes", help="the notes you wrote on device pages in the console")
     sub.add_parser("alerts", help="set up phone alerts (ntfy)")
     x = sub.add_parser("uninstall", help="remove IDS-Pi")
     x.add_argument("--purge", action="store_true", help="also delete captures, evidence and settings")
@@ -738,6 +740,9 @@ def main():
             need_root()
             extra = [x for k in ("hours", "at", "span") if getattr(a, k) is not None for x in ("--" + k, str(getattr(a, k)))]
             os.execv("/usr/local/bin/ids-console", ["ids-console", "health", a.device] + extra)
+        if a.cmd == "notes":
+            need_root()
+            os.execv("/usr/local/bin/ids-console", ["ids-console", "notes"])
         if a.cmd == "accuracy":
             need_root()
             os.execv("/usr/local/sbin/ids-analyze.py", ["ids-analyze.py", "--accuracy"])
